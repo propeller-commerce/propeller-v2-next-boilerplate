@@ -17,6 +17,7 @@
 
 import { NextResponse } from 'next/server';
 import { getMollieProvider, isMollieEnabled } from '@/lib/mollie';
+import { heldForLimit, toId } from '@/lib/graphql/orderEditorRouting';
 import { errorSummary } from '@/lib/http/errorSummary';
 
 export async function POST(req: Request) {
@@ -37,6 +38,14 @@ export async function POST(req: Request) {
 
   try {
     const provider = getMollieProvider();
+    // An order held above a purchaser's limit (PWP-1105) is never finalized by a payment: logged, left
+    // for the back office.
+    const status = await provider.getPaymentStatus(id);
+    const orderId = status.ok ? toId(status.orderId) : null;
+    if (orderId && heldForLimit(orderId, undefined)) {
+      console.error(`❌ PURCHASE LIMIT: Mollie webhook for held order ${orderId} not processed; review it in the back office.`);
+      return new NextResponse(null, { status: 200 });
+    }
     const result = await provider.handleWebhook(id);
     if (!result.ok) {
       console.warn('[mollie] webhook not processed:', result.error, 'payment:', id);

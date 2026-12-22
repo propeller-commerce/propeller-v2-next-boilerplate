@@ -11,6 +11,7 @@ import Link from 'next/link';
 import { Button } from '@/components/ui/Button';
 import { useLanguage } from '@/context/LanguageContext';
 import { localizeHref } from '@/data/config';
+import { loginHref } from '@/lib/loginReturn';
 import { useTranslations } from '@/lib/i18n/client';
 import { useAuth } from '@/context/AuthContext';
 import type { ApiErrorKind } from '@/lib/errors';
@@ -108,7 +109,21 @@ export default function AccessErrorView(props: AccessErrorViewProps) {
       <div className="propeller-access-error__actions flex flex-col gap-3 sm:flex-row sm:justify-center">
         {showSignIn ? (
           <Button asChild>
-            <Link href={localizeHref('/login', language)}>{t.signInButton}</Link>
+            <Link
+              href={localizeHref('/login', language)}
+              // The server can't know this URL; add the return-to on click. A modified click
+              // (new tab or window) gets it on the link instead of being swallowed.
+              onClick={(e) => {
+                if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) {
+                  e.currentTarget.href = loginHref(language);
+                  return;
+                }
+                e.preventDefault();
+                window.location.assign(loginHref(language));
+              }}
+            >
+              {t.signInButton}
+            </Link>
           </Button>
         ) : null}
         <Button asChild variant={showSignIn ? 'outline' : 'default'}>

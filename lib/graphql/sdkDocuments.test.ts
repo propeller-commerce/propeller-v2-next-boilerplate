@@ -5,8 +5,10 @@ import { pathToFileURL } from 'node:url';
 import { Kind, parse, visit } from 'graphql';
 import {
   ELEVATED_MUTATION_DOCUMENT_HASHES,
+  PREVIOUS_CONTACT_REGISTER_DOCUMENT_HASH,
   contactRegisterParentId,
   isKnownElevatedMutation,
+  isSdkCartProcess,
   quoteAcceptOrderId,
   readSingleField,
   shouldUseOrderEditorKey,
@@ -14,7 +16,7 @@ import {
 } from './orderEditorRouting.ts';
 import { inspectDocument, isAllowedAlias } from './priceGate.ts';
 import { COST_PRICE_KEYS } from '../catalog/hidePrices.ts';
-import { documentHash } from './registrationRouting.ts';
+import { documentHash } from './documentHash.ts';
 
 // The installed SDK's own documents: what the shop actually sends through /api/graphql.
 const OPS = 'node_modules/@propeller-commerce/propeller-sdk-v2/dist/esm/generated/operations/';
@@ -26,6 +28,12 @@ const ctx = (query: string, extra: Partial<RoutingContext> = {}): RoutingContext
   variables: {},
   lastOrder: null,
   ...extra,
+});
+
+test("SDK_CART_PROCESS_HASH is the installed SDK's cartProcess document (the limit recheck runs only for it)", async () => {
+  const doc = await sdkDocument('cartProcess');
+  assert.equal(isSdkCartProcess(parse(doc)), true);
+  assert.equal(isSdkCartProcess(parse(doc.replace('cartOrderId', 'cartOrderId @skip(if: true)'))), false);
 });
 
 test('the SDK checkout mutations (react-ui placeOrder) elevate only for the last order', async () => {
@@ -96,7 +104,8 @@ test('every alias in every SDK document is on the proxy allowlist (a new one fai
 
 test('the elevated mutation hashes match the installed SDK documents (update them after an SDK upgrade)', async () => {
   for (const [name, hash] of Object.entries(ELEVATED_MUTATION_DOCUMENT_HASHES)) {
-    assert.equal(documentHash(parse(await sdkDocument(name))), hash, name);
+    const accepted = name === 'contactRegister' ? [hash, PREVIOUS_CONTACT_REGISTER_DOCUMENT_HASH] : [hash];
+    assert.ok(accepted.includes(documentHash(parse(await sdkDocument(name)))), name);
   }
 });
 

@@ -13,7 +13,7 @@
  * interaction drops the prop so the grid resumes its own client fetching.
  */
 
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { track, trackAddToCart, trackSelectItem, trackViewItemList } from '@/lib/tracking';
 import TrackView from '@/components/tracking/TrackView';
 import { useRouter } from 'next/navigation';
@@ -34,8 +34,10 @@ import {
 } from '@propeller-commerce/propeller-v2-react-ui';
 import { type Availability, MIN_STOCK_THRESHOLD } from '@propeller-commerce/propeller-v2-core-ui';
 import { config, localizeHref } from '@/data/config';
+import { loginHref } from '@/lib/loginReturn';
 import { useCart } from '@/context/CartContext';
 import { useLanguage } from '@/context/LanguageContext';
+import { shownItems } from '@/lib/catalog/shownItems';
 import { useBaseCategoryId } from '@/context/BaseCategoryContext';
 import { usePrice } from '@/context/PriceContext';
 import { parseListingParams, serializeAvailability, type ListingParams } from '@/lib/listingParams';
@@ -127,7 +129,6 @@ export default function SearchIsland({
   const [itemsFound, setItemsFound] = useState<number>(
     () => initialProducts?.itemsFound ?? 0
   );
-  const [pageItemCount, setPageItemCount] = useState<number>(0);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('list');
   const [filtersLoading, setFiltersLoading] = useState(false);
   const [productsResponse, setProductsResponse] = useState<ProductsResponse | null>(
@@ -136,6 +137,10 @@ export default function SearchIsland({
 
   const { cart, saveCart } = useCart();
   const { language } = useLanguage();
+  // What ProductGrid shows of the response being tracked (it never calls onPageItemCountChange):
+  // the server's seeded response as given, one it fetched itself filtered by language.
+  const shownPageItems = shownItems(productsResponse?.items, language, productsResponse === initialProducts);
+  const pageItemCount = shownPageItems.length;
   const baseCategoryId = useBaseCategoryId();
   const searchLabels = useTranslations('Search');
   const gridPaginationLabels = useTranslations('GridPagination');
@@ -177,10 +182,23 @@ export default function SearchIsland({
     [sortField, sortOrder]
   );
 
-  // True when a term is present, the grid finished loading, and zero matches
-  // came back — drives the simplified empty-state UI.
+  // Facet groups, the price range and the stock filter (the `filters_active`
+  // analytics count).
+  const activeFilterCount =
+    Object.values(filters).filter((v) => v.length > 0).length +
+    (minPrice !== undefined || maxPrice !== undefined ? 1 : 0) +
+    (availability === 'in-stock' ? 1 : 0);
+
+  // True when a term is present, no filter is active, the grid finished
+  // loading, and zero matches came back — drives the simplified empty-state
+  // UI. Zero hits with a filter active keeps the filters and chips so the
+  // shopper can undo it.
   const hasNoResults =
-    !!term && !filtersLoading && itemsFound === 0 && productsResponse !== null;
+    !!term &&
+    activeFilterCount === 0 &&
+    !filtersLoading &&
+    itemsFound === 0 &&
+    productsResponse !== null;
 
   // ── Search tracking ───────────────────────────────────────────
   // `itemsFound` updates on EVERY refetch — filter toggle, page change,
@@ -194,23 +212,40 @@ export default function SearchIsland({
   // product added on its PDP.
   const searchSource = { type: 'search' as const, name: term, searchTerm: term, page: currentPage };
 
-  const filtersKey = JSON.stringify(filters);
+  // The listing state a response belongs to. A filter or page change commits
+  // before its fetch starts, so for a render the previous response sits next
+  // to the new state; tracking only a response stamped with the current state
+  // keeps a stale results_count (and a false search_no_results) out, and the
+  // right run is not lost to the dedupe. Stamped from a ref at arrival: the
+  // grid may call an older `onProductsResponse` closure.
+  const trackKey = `${term}|${JSON.stringify(filters)}|${minPrice ?? ''}-${maxPrice ?? ''}|${serializeAvailability(availability, minStock) ?? ''}|${currentPage}`;
+  const trackKeyRef = useRef(trackKey);
   useEffect(() => {
-    if (!term || filtersLoading || productsResponse === null) return;
-    const key = `${term}|${filtersKey}|${currentPage}`;
+    trackKeyRef.current = trackKey;
+  });
+  // The server-seeded response belongs to the initial state.
+  const [responseKey, setResponseKey] = useState(trackKey);
+  const handleProductsResponse = (response: ProductsResponse) => {
+    setProductsResponse(response);
+    setResponseKey(trackKeyRef.current);
+  };
+
+  useEffect(() => {
+    if (!term || filtersLoading || productsResponse === null || responseKey !== trackKey) return;
+    const key = trackKey;
     track(
       'search',
       {
         search_term: term,
         results_count: itemsFound,
-        filters_active: Object.values(filters).filter((v) => v.length > 0).length,
+        filters_active: activeFilterCount,
         page: currentPage,
       },
       `search:${key}`
     );
     // The rendered page of products rides along as GA4 `items[]`. It is the
     // one thing the GA4 mapper cannot invent, and it is already in hand here.
-    trackViewItemList(searchSource, itemsFound, pageItemCount, productsResponse?.items as never, {
+    trackViewItemList(searchSource, itemsFound, pageItemCount, shownPageItems as never, {
       language,
       offset: productsResponse?.offset,
     });
@@ -222,12 +257,12 @@ export default function SearchIsland({
         'search_no_results',
         {
           search_term: term,
-          filters_active: Object.values(filters).filter((v) => v.length > 0).length,
+          filters_active: activeFilterCount,
         },
         `search_no_results:${key}`
       );
     }
-  }, [term, filtersLoading, productsResponse, itemsFound, filtersKey, currentPage, filters, language]);
+  }, [term, filtersLoading, productsResponse, itemsFound, trackKey, responseKey, currentPage, activeFilterCount, language]);
 
   // Keep URL-derived state in sync after browser back/forward — parsed via
   // the same `parseListingParams` the Server Component uses.
@@ -611,7 +646,6 @@ export default function SearchIsland({
               }
             }}
             onItemsFoundChange={setItemsFound}
-            onPageItemCountChange={setPageItemCount}
             onLoadingChange={setFiltersLoading}
             page={currentPage}
             afterAddToCart={(updatedCart, item) => {
@@ -624,7 +658,7 @@ export default function SearchIsland({
             onRequestQuoteClick={() =>
               router.push(localizeHref('/checkout?mode=quote', language))
             }
-            onProductsResponse={setProductsResponse}
+            onProductsResponse={handleProductsResponse}
             onProductClick={(product: Product) => {
               trackSelectItem(searchSource, product, null, language);
               router.push(config.urls.getProductUrl(product, language));
@@ -639,7 +673,7 @@ export default function SearchIsland({
             addToCartLabels={addToCartLabels}
             stockLabels={itemStockLabels}
             priceLabels={productPriceLabels}
-            onLoginClick={() => router.push(localizeHref('/login', language))}
+            onLoginClick={() => router.push(loginHref(language))}
           />
           </div>
         </div>

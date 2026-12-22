@@ -3,8 +3,8 @@
 /**
  * useAfterLogin — the shared post-authentication sequence.
  *
- * Extracted verbatim from `app/login/page.tsx`'s `afterLogin` so password login
- * AND magic-token login run the identical flow: persist the thin user hint,
+ * Shared by the login page, the header's login form and magic-token login, so
+ * all three run the identical flow: persist the thin user hint,
  * update the auth/company/language stores, write the httpOnly session cookie
  * (`/api/auth/session`), and reconcile the cart (fetch active → merge anonymous
  * → drop the anonymous cart). It returns the resolved `effectiveLanguage` and
@@ -18,7 +18,7 @@ import { useCompany } from '@/context/CompanyContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { useCart } from '@/context/CartContext';
 import { services } from '@/lib/api';
-import { config } from '@/data/config';
+import { config, isShopLanguage } from '@/data/config';
 import { pickUserHint } from '@/lib/userHint';
 import {
   fetchActiveCart,
@@ -38,7 +38,7 @@ export type AfterLogin = (
 ) => Promise<{ effectiveLanguage: string; navigated: boolean }>;
 
 export function useAfterLogin(): AfterLogin {
-  const { updateUser } = useAuth();
+  const { updateUser, markSignedIn } = useAuth();
   const { setSelectedCompany } = useCompany();
   const { language, setLanguage } = useLanguage();
   const { saveCart, clearCart } = useCart();
@@ -58,11 +58,13 @@ export function useAfterLogin(): AfterLogin {
     // Persist the token in the httpOnly cookie (server-side), not localStorage —
     // JS can't read it. Survives reloads via the /api/graphql proxy.
     if (accessToken) {
-      await fetch('/api/auth/session', {
+      const session = await fetch('/api/auth/session', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ accessToken, refreshToken }),
       });
+      // Before the redirect: an account page must not find the visitor signed out.
+      if (session.ok) markSignedIn(user);
     }
 
     if (typeof window !== 'undefined') {
@@ -114,7 +116,7 @@ export function useAfterLogin(): AfterLogin {
     else clearCart();
 
     // Last: setLanguage navigates, which would abort the cart work above.
-    if (userLang && userLang !== language) {
+    if (isShopLanguage(userLang) && userLang !== language) {
       setLanguage(userLang, targetPath);
       return { effectiveLanguage: userLang, navigated: true };
     }

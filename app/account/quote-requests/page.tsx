@@ -54,7 +54,7 @@ export default function QuoteRequestsPage() {
           labels={{ ...labels, noOrders: t.noQuotes }}
           statusLabels={orderStatusLabels}
           rowsClickable={true}
-          searchFields={['term', 'createdAt', 'price']}
+          searchFields={['term', 'createdAt', 'price', 'sortInput']}
           columnConfig={ordersColumnConf}
           columns={columns}
           enableSearch={true}

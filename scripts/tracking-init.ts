@@ -219,7 +219,8 @@ async function applyMigration(
 }
 
 async function main(): Promise<number> {
-  const database = process.env.TRACKING_DB_NAME?.trim() || 'propeller_analytics';
+  // The database the app will use: TRACKING_DB_NAME, or the shared CMS one (dbconfig.ts).
+  const database = poolOptions()?.database || process.env.TRACKING_DB_NAME?.trim() || 'propeller_analytics';
   try {
     quoteIdent(database);
   } catch (error) {

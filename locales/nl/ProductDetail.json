@@ -1,3 +1,5 @@
 {
-  "additionalSurcharges": "Aanvullende toeslagen:"
+  "additionalSurcharges": "Aanvullende toeslagen:",
+  "brand": "Merk",
+  "sku": "SKU"
 }

@@ -19,6 +19,7 @@ import { OrderBonusItems } from '@propeller-commerce/propeller-v2-react-ui';
 import { OrderTotals } from '@propeller-commerce/propeller-v2-react-ui';
 import { OrderActions } from '@propeller-commerce/propeller-v2-react-ui';
 import { OrderShipments } from '@propeller-commerce/propeller-v2-react-ui';
+import { OrderAttachments } from '@propeller-commerce/propeller-v2-react-ui';
 import { getCountries } from '@/data/countries';
 import { config } from '@/data/config';
 import { useTranslations } from '@/lib/i18n/client';
@@ -45,6 +46,7 @@ export default function OrderDetailPage() {
     const paymethodNames = useTranslations('PaymethodNames');
     const orderActionsLabels = useTranslations('OrderActions');
     const orderShipmentsLabels = useTranslations('OrderShipments');
+    const orderAttachmentsLabels = useTranslations('OrderAttachments');
     const orderBonusItemsLabels = useTranslations('OrderBonusItems');
     const orderTotalsLabels = useTranslations('OrderTotals');
     const orderItemCardLabels = useTranslations('OrderItemCard');
@@ -157,6 +159,16 @@ export default function OrderDetailPage() {
 
                     {/* Shipments */}
                     <OrderShipments order={order} labels={orderShipmentsLabels} />
+
+                    {/* Attachments (invoices, documents), streamed by the owner-checked API route */}
+                    <OrderAttachments
+                        order={order}
+                        language={language}
+                        labels={orderAttachmentsLabels}
+                        getDownloadUrl={(orderId, attachmentId, lang) =>
+                            `/api/orders/${orderId}/attachments/${encodeURIComponent(String(attachmentId))}?lang=${encodeURIComponent(lang)}`
+                        }
+                    />
 
                     {/* Order Overview */}
                     <div className="pt-10">

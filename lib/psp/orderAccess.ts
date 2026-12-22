@@ -1,5 +1,5 @@
 import { getVerifiedViewer, type VerifiedViewer } from '../auth/viewer.ts';
-import { LAST_ORDER_COOKIE, toId, verifyLastOrderState } from '../graphql/orderEditorRouting.ts';
+import { heldForLimit, LAST_ORDER_COOKIE, toId, verifyLastOrderState } from '../graphql/orderEditorRouting.ts';
 
 /**
  * Who may start or look up a PSP payment for an order, and what it charges
@@ -65,14 +65,20 @@ export async function fetchPspOrder(orderId: number): Promise<PspOrder | null> {
  * while the order is still UNFINISHED (placed, payment pending). The providers re-apply NEW/PAID,
  * the confirmation mail with PDF and the cart delete for every paid state, so running them again
  * for an order already processed re-mails the customer and resets its back-office status. Unknown
- * order or failed lookup: no.
+ * order or failed lookup: no. Nor an order held above a purchaser's limit (`isHeld`, PWP-1105): it may
+ * only stay a quote request, so it is logged and left for the back office.
  */
 export async function awaitsPayment(
   orderId: unknown,
   fetchOrder: (orderId: number) => Promise<Pick<PspOrder, 'status'> | null>,
+  isHeld: (orderId: number) => boolean = (id) => heldForLimit(id, undefined),
 ): Promise<boolean> {
   const id = toId(orderId);
   if (!id) return false;
+  if (isHeld(id)) {
+    console.error(`❌ PURCHASE LIMIT: payment notification for held order ${id} not processed; review it in the back office.`);
+    return false;
+  }
   const order = await fetchOrder(id).catch(() => null);
   return order?.status === 'UNFINISHED';
 }

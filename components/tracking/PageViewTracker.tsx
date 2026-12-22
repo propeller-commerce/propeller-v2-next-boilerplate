@@ -21,6 +21,7 @@ const SELF_REPORTING = [
   '/category/',
   '/product/',
   '/search',
+  '/brand/',
   '/cart',
   '/checkout',
 ];

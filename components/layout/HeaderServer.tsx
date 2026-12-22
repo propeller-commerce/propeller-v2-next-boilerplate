@@ -21,14 +21,11 @@
  * which is correct: their auth/cart-bound shells aren't crawl targets and
  * benefit less from a server-rendered menu.
  */
-import { fetchMenu, getAnonymousInfraLocalized, resolveBaseCategoryId } from '@/lib/server';
+import { fetchChromeMenu } from '@/lib/server';
 import Header from './Header';
 
 export default async function HeaderServer() {
-  // Anonymous infra → the menu fetch is cacheable. Logged-in users do NOT
-  // get a personalised menu (the catalog tree is not user-specific), so
-  // resolving from the anonymous, cached path here is correct for all visitors.
-  // Root category = configured base, else the channel's catalog root.
-  const menuTree = await fetchMenu(await getAnonymousInfraLocalized(), await resolveBaseCategoryId());
+  // Cached anonymous tree for everyone; in a closed shop the viewer's (lib/server.ts).
+  const menuTree = await fetchChromeMenu();
   return <Header menuTree={menuTree} />;
 }

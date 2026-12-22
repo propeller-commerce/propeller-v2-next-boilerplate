@@ -3,7 +3,8 @@
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { CmsProductCards } from '@/lib/cms/types';
-import { config, localizeHref } from '@/data/config';
+import { config } from '@/data/config';
+import { loginHref } from '@/lib/loginReturn';
 import { useTranslations } from '@/lib/i18n/client';
 import { ProductSlider } from '@propeller-commerce/propeller-v2-react-ui';
 import type { Product, Cluster } from '@propeller-commerce/propeller-sdk-v2';
@@ -61,7 +62,7 @@ export default function ProductCardsBlock({ block }: { block: CmsProductCards })
             onClusterClick={(cluster: Cluster) => {
               router.push(config.urls.getClusterUrl(cluster, language));
             }}
-            onLoginClick={() => router.push(localizeHref('/login', language))}
+            onLoginClick={() => router.push(loginHref(language))}
           />
         ) : (
           <p className="text-muted-foreground text-center">{cmsBlocksLabels.noProductsConfigured}</p>

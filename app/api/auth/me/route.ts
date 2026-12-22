@@ -10,6 +10,6 @@ import { NextRequest, NextResponse } from 'next/server';
  * expired/invalid that call will fail and the client clears its state.
  */
 export async function GET(request: NextRequest) {
-  const hasSession = !!request.cookies.get('access_token')?.value;
+  const hasSession = !!request.cookies.get('access_token')?.value?.trim();
   return NextResponse.json({ authenticated: hasSession });
 }

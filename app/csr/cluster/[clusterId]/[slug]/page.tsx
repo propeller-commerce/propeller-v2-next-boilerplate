@@ -28,6 +28,7 @@ import { useCart } from '@/context/CartContext';
 import { ProductGallery } from '@propeller-commerce/propeller-v2-react-ui';
 import { Breadcrumbs } from '@propeller-commerce/propeller-v2-react-ui';
 import { config, localizeHref } from '@/data/config';
+import { loginHref } from '@/lib/loginReturn';
 import { useAuth } from '@/context/AuthContext';
 import { ProductPrice as ProductPriceDisplay } from '@propeller-commerce/propeller-v2-react-ui';
 import { ProductBulkPrices } from '@propeller-commerce/propeller-v2-react-ui';
@@ -40,7 +41,7 @@ import { ProductTabs } from '@propeller-commerce/propeller-v2-react-ui';
 import { usePrice } from '@/context/PriceContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { useCompany } from '@/context/CompanyContext';
-import { ProductSlider } from '@propeller-commerce/propeller-v2-react-ui';
+import { ProductSlider, RecentlyViewed, recordRecentlyViewed } from '@propeller-commerce/propeller-v2-react-ui';
 import { useTranslations } from '@/lib/i18n/client';
 
 // const clusterService = new ClusterService(graphqlClient); // ← moved to ClusterInfo
@@ -71,6 +72,15 @@ export default function ClusterPage() {
   const productCardLabels = useTranslations('ProductCard');
   const clusterCardLabels = useTranslations('ClusterCard');
   const productPriceLabels = useTranslations('ProductPrice');
+  const recentlyViewedLabels = useTranslations('RecentlyViewed');
+
+  // Record once the cluster has loaded (an id that doesn't resolve stays out), and
+  // once per id: a reload on a user change, logout included, must not put it back
+  // into the history logout just cleared.
+  const loadedClusterId = cluster?.clusterId;
+  useEffect(() => {
+    recordRecentlyViewed('cluster', loadedClusterId);
+  }, [loadedClusterId]);
 
   // ── Old fetch effect — now handled by ClusterInfo via onClusterLoaded ──────
   /*
@@ -260,7 +270,7 @@ export default function ClusterPage() {
                 {hideForAnonymous ? (
                   <LoginToOrderButton
                     labels={addToCartLabels}
-                    onLoginClick={() => router.push(localizeHref('/login', language))}
+                    onLoginClick={() => router.push(loginHref(language))}
                   />
                 ) : (
                 <div className="flex items-center gap-2">
@@ -401,6 +411,27 @@ export default function ClusterPage() {
             onProductClick={(p) => router.push(config.urls.getProductUrl(p, language))}
             onClusterClick={(c) => router.push(config.urls.getClusterUrl(c, language))}
             labels={productSliderLabels}
+            productCardLabels={productCardLabels}
+            clusterCardLabels={clusterCardLabels}
+            addToCartLabels={addToCartLabels}
+            stockLabels={itemStockLabels}
+            priceLabels={productPriceLabels}
+          />
+          <RecentlyViewed
+            clusterId={clusterId}
+            taxZone="NL"
+            showAvailability={false}
+            showStock={true}
+            cartId={cart?.cartId}
+            createCart={true}
+            onCartCreated={(newCart) => saveCart(newCart)}
+            afterAddToCart={(updatedCart) => saveCart(updatedCart)}
+            showModal={true}
+            onProceedToCheckout={() => router.push(localizeHref('/checkout', language))}
+            onRequestQuoteClick={() => router.push(localizeHref('/checkout?mode=quote', language))}
+            onProductClick={(p) => router.push(config.urls.getProductUrl(p, language))}
+            onClusterClick={(c) => router.push(config.urls.getClusterUrl(c, language))}
+            labels={recentlyViewedLabels}
             productCardLabels={productCardLabels}
             clusterCardLabels={clusterCardLabels}
             addToCartLabels={addToCartLabels}

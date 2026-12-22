@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useCart } from '@/context/CartContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { config, localizeHref } from '@/data/config';
+import { loginHref } from '@/lib/loginReturn';
 import { useTranslations } from '@/lib/i18n/client';
 import type { CmsProductSlider } from '@/lib/cms/types';
 import type { Product, Cluster } from '@propeller-commerce/propeller-sdk-v2';
@@ -50,7 +51,7 @@ export default function ProductSliderBlock({ block }: { block: CmsProductSlider 
           onClusterClick={(cluster: Cluster) => {
             router.push(config.urls.getClusterUrl(cluster, language));
           }}
-          onLoginClick={() => router.push(localizeHref('/login', language))}
+          onLoginClick={() => router.push(loginHref(language))}
         />
       </div>
     </section>

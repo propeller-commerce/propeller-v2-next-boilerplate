@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isSameOriginJson } from '@/lib/http/sameOrigin';
+import { setSessionCookies } from '@/lib/auth/sessionCookies';
 import {
   PUNCHOUT_COOKIE,
   PUNCHOUT_FLAG_COOKIE,
@@ -22,13 +23,6 @@ import {
  * requests keep working across page reloads without the JWT ever being exposed
  * to client JS.
  */
-
-const isProd = process.env.NODE_ENV === 'production';
-
-// Access token: short-ish lifetime, refreshed on each successful login/register.
-const ACCESS_MAX_AGE = 60 * 60 * 8; // 8h
-// Refresh token kept by /api/auth/refresh; same 30d window as the session here.
-const REFRESH_MAX_AGE = 60 * 60 * 24 * 30; // 30d
 
 /**
  * Decode-only JWT payload extractor — does NOT verify the signature. The
@@ -120,23 +114,7 @@ export async function POST(request: NextRequest) {
 
   const res = new NextResponse(null, { status: 204 });
 
-  res.cookies.set('access_token', accessToken, {
-    httpOnly: true,
-    secure: isProd,
-    sameSite: 'lax',
-    path: '/',
-    maxAge: ACCESS_MAX_AGE,
-  });
-
-  if (refreshToken && typeof refreshToken === 'string') {
-    res.cookies.set('refresh_token', refreshToken, {
-      httpOnly: true,
-      secure: isProd,
-      sameSite: 'lax',
-      path: '/',
-      maxAge: REFRESH_MAX_AGE,
-    });
-  }
+  setSessionCookies(res, accessToken, typeof refreshToken === 'string' ? refreshToken : undefined);
 
   // A punchout session survives only the login its own token exchange produced
   // (magic-login posts that same access token here); any other login, a

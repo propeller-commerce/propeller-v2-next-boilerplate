@@ -79,7 +79,6 @@ export default function CategoryPage() {
   const [gridFilters, setGridFilters] = useState<AttributeFilter[]>([]);
   const [priceBoundsMin, setPriceBoundsMin] = useState<number | undefined>();
   const [priceBoundsMax, setPriceBoundsMax] = useState<number | undefined>();
-  const [clearSignal, setClearSignal] = useState(0);
   const [itemsFound, setItemsFound] = useState<number>(0);
   const [pageItemCount, setPageItemCount] = useState<number>(0);
   const [offset, setOffset] = useState(() => parseInt(searchParams.get('offset') || '12'));
@@ -278,8 +277,11 @@ export default function CategoryPage() {
     updateURL(filters, 1, minPrice, maxPrice, offset, newSortField, newSortOrder || (sortOrder as 'ASC' | 'DESC'), availability, minStock);
   };
 
+  // No clearSignal pulse here: the panel's active filters come from the URL,
+  // which changes only when router.push commits, so a pulse rendered with the
+  // old URL and re-ticked what it had just cleared. GridFilters' adopt effects
+  // clear the panel once the URL changes.
   const clearAllFilters = () => {
-    setClearSignal(s => s + 1);
     updateURL({}, 1, undefined, undefined, offset, sortField as string, sortOrder as 'ASC' | 'DESC', 'all', MIN_STOCK_THRESHOLD);
   };
 
@@ -361,7 +363,6 @@ export default function CategoryPage() {
                 onClearFilters={clearAllFilters}
                 isMobile={false}
                 collapsed={true}
-                clearSignal={clearSignal}
                 activeTextFilters={filters}
                 activePriceMin={minPrice}
                 activePriceMax={maxPrice}

@@ -181,7 +181,7 @@ export default function AddressesPage() {
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <h2 className="font-semibold text-md">{t.defaultBillingAddress}</h2>
+              <h2 className="font-semibold text-lg">{t.defaultBillingAddress}</h2>
             </div>
             {defaultAddresses.invoice ? (
               <AddressCard
@@ -204,7 +204,7 @@ export default function AddressesPage() {
           </div>
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <h2 className="font-semibold text-md">{t.defaultDeliveryAddress}</h2>
+              <h2 className="font-semibold text-lg">{t.defaultDeliveryAddress}</h2>
             </div>
             {defaultAddresses.delivery ? (
               <AddressCard

@@ -16,7 +16,7 @@
 
 import { Suspense, useEffect, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { localPath } from '@/lib/http/localPath';
+import { localPath, withReturnTo } from '@/lib/http/localPath';
 import Header from '@/components/layout/Header';
 import Footer from '@/components/layout/Footer';
 import { useAuth as usePropellerAuth } from '@propeller-commerce/propeller-v2-react-ui';
@@ -50,7 +50,10 @@ function MagicLoginRunner() {
     const redirect = localPath(searchParams.get('redirect'));
     // The unprefixed target the language switch navigates to, checked again after stripping.
     const target = (redirect && localPath(stripLanguagePrefix(redirect))) || '/';
-    const expired = () => router.replace(`${localizeHref('/login', language)}?magic_expired=1`);
+    // Keep the redirect, so logging in after an expired link still lands there.
+    const loginUrl = localizeHref('/login', language);
+    const expired = () =>
+      router.replace(redirect ? `${withReturnTo(loginUrl, redirect)}&magic_expired=1` : `${loginUrl}?magic_expired=1`);
 
     (async () => {
       if (!token) {

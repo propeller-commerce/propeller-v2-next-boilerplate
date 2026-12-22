@@ -42,3 +42,17 @@ export function viewerScopedResolver<T>(
   if (!pricesHidden(portalMode, user)) return resolve;
   return async (skus) => new Map([...(await resolve(skus))].map(([sku, product]) => [sku, strip(product)]));
 }
+
+/** Whether a closed shop must send this user no catalog data at all (not only no prices). */
+export function catalogHidden(portalMode: string | null | undefined, user: unknown): boolean {
+  return portalMode === 'closed' && !canSeePrices(user);
+}
+
+/** The header menu for this viewer; undefined where the catalog is hidden, so the client asks the gated proxy. */
+export async function menuForViewer<T>(
+  portalMode: string | null | undefined,
+  user: unknown,
+  load: () => Promise<T>,
+): Promise<T | undefined> {
+  return catalogHidden(portalMode, user) ? undefined : load();
+}

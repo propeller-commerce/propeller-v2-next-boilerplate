@@ -1,8 +1,10 @@
 'use client';
 
 import React, { createContext, useContext, useCallback, useEffect, useSyncExternalStore, ReactNode } from 'react';
-import { getLanguagePrefix, stripLanguagePrefix, detectLanguageFromPath } from '@/data/config';
+import { usePathname } from 'next/navigation';
+import { getLanguagePrefix, stripLanguagePrefix, detectLanguageFromPath, isShopLanguage } from '@/data/config';
 import { localPath } from '@/lib/http/localPath';
+import { queryForLanguageSwitch } from '@/lib/listingParams';
 
 const STORAGE_KEY = 'preferred_language';
 const DEFAULT_LANGUAGE = process.env.NEXT_PUBLIC_DEFAULT_LANGUAGE || 'NL';
@@ -31,8 +33,8 @@ function subscribeToLanguageChange(callback: () => void) {
 }
 
 function readLanguageCookie(): string | undefined {
-  const match = document.cookie.match(/(?:^|;\s*)preferred_language=([^;]+)/);
-  return match?.[1]?.toUpperCase();
+  const value = document.cookie.match(/(?:^|;\s*)preferred_language=([^;]+)/)?.[1]?.toUpperCase();
+  return isShopLanguage(value) ? value : undefined;
 }
 
 function getLanguageSnapshot(): string {
@@ -63,9 +65,10 @@ export const LanguageProvider: React.FC<{ children: ReactNode; initialLanguage?:
     serverSnapshot,
   );
 
-  // Sync storage from a PREFIXED url only (e.g. a deep link to /en/...). An
+  // Sync storage from a PREFIXED url only (a deep link or a soft navigation to /en/...). An
   // unprefixed path is the default language for that request, not a choice —
   // syncing from it reset the preference on every navigation.
+  const pathname = usePathname();
   useEffect(() => {
     const urlLang = detectLanguageFromPath(window.location.pathname);
     if (urlLang === DEFAULT_LANGUAGE) return;
@@ -75,11 +78,14 @@ export const LanguageProvider: React.FC<{ children: ReactNode; initialLanguage?:
       writeLanguageCookie(urlLang);
       window.dispatchEvent(new CustomEvent('languageChanged', { detail: urlLang }));
     }
-  }, []);
+  }, [pathname]);
 
   // `targetPath` (unprefixed) navigates somewhere other than the current page.
   const setLanguage = useCallback((value: string, targetPath?: string) => {
-    const prev = localStorage.getItem(STORAGE_KEY) || DEFAULT_LANGUAGE;
+    // A language the shop doesn't ship (a contact's NL profile on an EN/FR shop) has no route.
+    if (!isShopLanguage(value)) return;
+    // The language on screen (URL prefix, else cookie): localStorage can disagree with it.
+    const prev = getLanguageSnapshot();
     localStorage.setItem(STORAGE_KEY, value);
     writeLanguageCookie(value);
 
@@ -89,7 +95,7 @@ export const LanguageProvider: React.FC<{ children: ReactNode; initialLanguage?:
       const basePath = (targetPath && localPath(targetPath)) || stripLanguagePrefix(window.location.pathname);
       const newPrefix = getLanguagePrefix(value);
       const newPath = basePath === '/' && newPrefix ? newPrefix : newPrefix + basePath;
-      const search = targetPath ? '' : window.location.search;
+      const search = targetPath ? '' : queryForLanguageSwitch(window.location.search);
       window.location.assign((newPath || '/') + search);
       return;
     }

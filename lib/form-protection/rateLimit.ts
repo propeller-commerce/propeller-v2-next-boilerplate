@@ -50,3 +50,10 @@ export function createRateLimiter(opts: { now?: () => number; maxKeys?: number }
     size: () => entries.size,
   };
 }
+
+/** An hourly limit from the environment: a whole number, 0 for none; anything else keeps `fallback`. */
+export function hourlyLimit(value: string | undefined, fallback: number): RateLimitRule {
+  const raw = (value ?? '').trim();
+  const n = /^\d{1,6}$/.test(raw) ? Number(raw) : fallback;
+  return { limit: n === 0 ? Number.MAX_SAFE_INTEGER : n, windowMs: 60 * 60_000 };
+}

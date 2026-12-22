@@ -4,6 +4,7 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { isOnAccountMethod } from '@/lib/payments';
 import { isSameOriginJson } from '@/lib/http/sameOrigin';
 import { errorSummary } from '@/lib/http/errorSummary';
+import { heldForLimit, LAST_ORDER_COOKIE } from '@/lib/graphql/orderEditorRouting';
 import { authorizedOrder, paymentRequest, type PaymentRequest } from './orderAccess';
 
 /**
@@ -46,6 +47,10 @@ export async function handleCreatePayment(
 
   const access = await authorizedOrder(body.orderId, cookieGetter(req));
   if ('status' in access) return NextResponse.json({ error: access.error }, { status: access.status });
+  // Placed above the purchaser's limit (PWP-1105): it may only stay a quote request, never be paid.
+  if (heldForLimit(access.order.orderId, req.cookies.get(LAST_ORDER_COOKIE)?.value)) {
+    return NextResponse.json({ error: 'order is above your authorization limit' }, { status: 409 });
+  }
 
   const args = paymentRequest(access, body, {
     siteOrigin: siteOrigin(req),

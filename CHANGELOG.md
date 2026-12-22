@@ -5,6 +5,368 @@ All notable changes to the propeller-next boilerplate are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.25.0] - 2026-12-22
+
+### Dependencies
+
+- `@propeller-commerce/propeller-sdk-v2` ^0.21.0 (PWP-1165): the storefront queries and types follow the production API of
+  December 2026. Code of your own that uses the SDK: see the breaking changes in its CHANGELOG.
+
+### Security
+
+- **Nonce-based Content Security Policy** (PWP-1153). Every page response gets a fresh 128-bit nonce;
+  `script-src` is `'nonce-…' 'strict-dynamic'` (with `https:` and `'unsafe-inline'` only as fallbacks that
+  nonce-capable browsers ignore), plus `object-src 'none'`. Next applies the nonce to its own scripts, the
+  layout to the Prepr pixel and the Google tags, and `'strict-dynamic'` trusts what they load. HTML injected
+  into a page, such as an `<img onerror>` in CMS text, no longer runs. Violations are reported to the new
+  `/api/csp-report` (rate-limited, logged once per kind, page path only). `CSP_MODE=report-only` keeps the
+  previous policy enforced and only reports the new one. Pages already render per request, so caching is
+  unchanged. README: Content Security Policy.
+- **CSP review fixes** (PWP-1153). In GTM mode the container loader hands the page nonce to gtm.js, which
+  passes it on to Custom HTML tags. `media-src 'self' https:` lets product videos from other hosts play.
+  `/api/csp-report` drops a report without `Content-Length` (or over 16 KB) before reading it, strips
+  control characters from what it logs, and logs each kind (directive, source, disposition; no longer per
+  page) once an hour, counting what it drops past the cap instead of going silent. README: inline scripts
+  only in the root layout.
+- **Self-registration runs on the server** (PWP-1151). The register page posts the form once to the
+  new `/api/register` route instead of running `companyCreate`, `contactRegister` and
+  `companyAddressCreate` from the browser through `/api/graphql`. The route takes only allowlisted
+  fields, keeps the registration rate limits (`REGISTRATION_LIMIT_PER_IP`, `REGISTRATION_LIMIT_TOTAL`,
+  now counting every registration, customers included), runs the steps with the order-editor key,
+  signs the new account in and sets the httpOnly session cookies itself: no access or refresh token
+  reaches the browser. When a step fails, the contact and company created before it are deleted, so
+  no half-registered company is left and the visitor can retry with the same email. The proxy no
+  longer lets the order-editor key near anonymous traffic: it refuses `companyCreate` from anyone and
+  `contactRegister` and `companyAddressCreate` from guests, whatever the cookies. The signed
+  `propeller_registration` cookie and its pinned SDK document hashes are gone. Needs react-ui with
+  `RegisterForm` `onRegisterSubmit`.
+
+### Added
+
+- **The cart shows its promotions** (PWP-1156). A cart line that a promotion discounted shows a
+  "Promotion" badge with its name, the discount per piece and the line total before it; the cart summary
+  names the promotions behind the order-total discount under "Discount". New labels in `CartItem`
+  (`promotion`, `promotionDiscountPerPiece`, `originalPrice`) and `CartSummary` (`appliedPromotions`), en and nl.
+  Needs `@propeller-commerce/propeller-v2-react-ui` with the cart promotions.
+
+- **An authorization manager can give a company contact a webshop login, or remove one** (PWP-1106,
+  plugin parity). Contacts that come from the ERP often have no login. On Account → Authorization settings,
+  a row without a login gets "Create login" and other contacts' rows get "Remove login", with a
+  confirmation; neither appears on the manager's own row. The new route `/api/account/contact-login`
+  (POST create, DELETE remove) runs `contactCreateAccount` / `contactDeleteAccount`, which the backend
+  allows only under the order-editor key. Before it uses that key, the route checks that the verified
+  viewer is an authorization manager of the company and that the contact belongs to that company. Only
+  the contact id is read back: the create response also carries a session for the contact. A new login
+  gets a random password nobody sees, and the contact gets the password-reset mail to set their own,
+  in their own language when the shop has it. A contact who is also in a company the manager does not
+  manage is refused: a login opens every company of the contact. The route checks the manager role
+  upstream on each call (not from the 3-minute viewer cache), and a create whose answer is lost after
+  the account was made still sends the mail.
+  Needs `@propeller-commerce/propeller-v2-react-ui` with `onContactLoginCreate` / `onContactLoginDelete`
+  on `PurchaseAuthorizationConfigurator`. New labels in `PurchaseAuthorizationConfigurator`.
+- **Order history sorting.** The orders, quotes and quote-requests pages offer the sort controls (date,
+  total, status, both directions), and the sort is kept in the URL with the other filters (`sort`, `dir`), so
+  it survives a reload and returning from an order.
+- **Bundles on cluster pages.** A cluster page shows the combo deals of the selected variant, like the
+  product page, and follows the variant when the shopper picks other options.
+- **Closed shops are closed.** With `NEXT_PUBLIC_PORTAL_MODE=closed`, every page sends a visitor without a
+  session to `/login?redirect=<page>` (`proxy.ts`), and login returns there. Login, register, password reset
+  and magic login stay open, plus any paths in `PORTAL_PUBLIC_PATHS`. `/api/graphql` refuses catalog
+  queries from anyone the API does not know, the server sends no catalog data to such a viewer (a forged
+  cookie included), and logout goes to the login page.
+- **Closed shops: no catalog parts in the header for visitors.** Search, cart and the categories menu are
+  hidden until the visitor logs in, so the login and register pages send no refused requests.
+- **Closed shops: tighter gate, menu for buyers.** `/api/graphql` answers a visitor the API does not know
+  only for sign-in, registration and password reset (an allowlist of root fields, mutations included), and
+  `/api/spl/drawing(s)` and `/api/cms/page` refuse them too. A signed-in buyer gets the header menu, the
+  home category grid and category titles again, and a file-like page path (`/product/1/x.js`) is gated.
+- **Brand pages.** `/brand/<name>` (and `/en/brand/<name>`) lists every product whose manufacturer is
+  exactly `<name>`, URL-decoded: server-rendered first page, filters, sort and paging as on the search page,
+  heading `Brand "<name>"`, and an empty state for a brand without products. The product page shows
+  "Brand: <name>" under the SKU, linked to its brand page. Brand URLs come from
+  `config.urls.getBrandUrl(name, language)` (`/brand/` + `encodeURIComponent(name)`). `fetchSearch` takes a
+  `manufacturers` option (absent from the request unless set, so search cache keys are unchanged); brand
+  listings are cached under the `brand` tag. New labels `Search.brandTitle`, `Search.brandEmptyTitle`,
+  `Search.brandEmptyBrowse`, `PageTitles.brand`, `ProductDetail.brand`; tracking page and source type
+  `brand`. No brand sitemap: the API has no brand list, so it would need a full catalog scan.
+- **An unknown brand answers 404.** A brand without products (and no filters set) returns a real 404 with
+  the same heading and empty state (`app/brand/[name]/not-found.tsx`), as does a blank name; the route has
+  no `loading.tsx`, so the status isn't committed as 200 before the lookup. Nothing is cached by URL; the
+  empty data-cache entry ages out with the 300 s window. Brand page views carry a stable `entity_id`
+  (FNV-1a of the name), so the tracker dashboard and the daily rollup count each brand on its own row.
+- **Recently viewed on the product and cluster pages.** Product and cluster pages (also `/csr/product` and
+  `/csr/cluster`) record the view in the browser (`localStorage` `propeller_recently_viewed`, newest first,
+  at most 12, a revisit moves to the front), and show a "Recently viewed" slider below the cross-sells with the
+  earlier items, never the current one, priced for the signed-in user and company. A new visitor sees no strip and no query is sent.
+  New label namespace `RecentlyViewed` (en, nl). Needs react-ui's `RecentlyViewed`.
+- **Order attachments can be downloaded.** The order details page lists the files the back office
+  attached to the order (invoices, delivery notes) with react-ui's `OrderAttachments`, below the
+  shipments. Each download goes through `GET /api/orders/<id>/attachments/<attachmentId>?lang=`, which
+  verifies the session's Bearer, reads the order's attachments with the order-editor key, refuses
+  anyone but the order's owner (401 anonymous, 403 another account or a draft, 404 an unknown
+  attachment), and streams the file with `Content-Disposition: attachment` and its MIME type. Only
+  https files under `ORDER_ATTACHMENT_HOSTS` (default: Propeller's attachment buckets) are fetched,
+  redirects are re-checked against that list, and files over 25 MB are refused. The attachment bucket
+  is private, so the caller's own session token goes along as Firebase Storage auth, to
+  `firebasestorage.googleapis.com` only. A refused download opened in the browser shows a one-line
+  plain-text error in the page language (`?lang=`, else the shop default, else English; new label
+  `OrderAttachments.downloadFailed`, en and nl) (API callers still get JSON); a GraphQL error reading the order answers 502, not
+  403. Every 5xx refusal is logged with its reason (`[api/orders/attachments] <order>/<attachment>:
+  <error> (<reason>)`), so a file outside `ORDER_ATTACHMENT_HOSTS` shows up in the log. An encoded
+  upstream body is sent without its `Content-Length`. New labels
+  `OrderAttachments.*` (en, nl). Needs react-ui with `OrderAttachments`.
+
+### Fixed
+
+- **Ready for SDK 0.21** (PWP-1165). The server runs the order reads (`orders`, `order`, the order and quote PDF) and an
+  authorization manager's `contactRegister` only as the SDK's own documents, checked by hash. SDK 0.21 changed those
+  documents, so the order pages were refused with it. It now accepts the documents of SDK 0.21 and of 0.19. The order
+  list can also be sorted by company name (label `COMPANY_NAME` in `OrderList`). A shop that upgrades to SDK 0.21 needs
+  this change first.
+- **Product and cluster pages load for visitors who are not logged in** (PWP-1162). The shop asked for them
+  with the channel's guest account as `userId`, which the API now refuses for a storefront key ("Unauthorized
+  use of userId"). A guest's product and cluster request no longer names a user; the API applies the guest
+  account's order lists by itself. Listings still name it, which the API accepts.
+
+- **An expired session renews behind an HTTPS reverse proxy** (PWP-1156). When the access token had
+  expired, `/api/graphql` and order attachment downloads renewed it by calling the shop's own
+  `/api/auth/refresh` at `request.url`. Behind a proxy that sends `X-Forwarded-Proto: https` that URL
+  is `https://` on the plain-HTTP port, so renewal failed: `/api/graphql` answered 503 "session
+  renewal unavailable" until a full page load renewed the session, and an attachment download went on
+  with the expired token. Renewal now runs in-process with
+  the renewer `proxy.ts` and `/api/auth/refresh` already share, and sets the same cookies.
+  `/api/auth/refresh` stays for browser calls.
+
+- **Deployment: locale-prefixed pages answer 500 behind a reverse proxy that sends
+  `X-Forwarded-Proto: https`** (PWP-1156). When Next is started on a loopback address
+  (`next start -H 127.0.0.1`, or `::1`), `proxy.ts`'s locale rewrite (`/en/...`) gets the host
+  `localhost` while Next's own base URL keeps the literal address. Next then treats the rewrite as
+  external and forwards it over the network, which fails over TLS against the plain-HTTP port
+  (`EPROTO wrong version number`). Start Next with `-H localhost` instead, so the rewrite stays
+  in-process, and set `NODE_OPTIONS=--dns-result-order=ipv4first`, so `localhost` binds `127.0.0.1`
+  rather than only `::1`.
+
+- **The shop's cart keeps its applied incentives** (PWP-1156). The cart stored in `localStorage`
+  (and read by `useCart()`) was copied field by field and left out `appliedIncentives`, `valuePoints`,
+  `orderStatus`, `shippingMethods`, `purchaseAuthorizationRequired`, `unOrderableItems`, `extra3`,
+  `extra4`, `createdBy` and `lastModifiedBy`, although the cart query returns them. It now keeps every
+  field the cart query returns except `contact`, which holds the contact's name, email and phone.
+
+- **A language switch drops the listing's attribute filters** (PWP-1159). Filter values are per
+  language, so a value ticked in NL ("Op wand") kept filtering the EN listing, which showed the Dutch
+  chip and "No products found". Switching language now leaves out the attribute filters and the page
+  number; sort, price range and availability stay.
+
+- **Language switch, after review** (PWP-1159). `setLanguage` decided whether to reload by comparing
+  the picked language with `localStorage`, not with the language on screen (URL prefix, else the
+  `preferred_language` cookie). When the two disagreed, for example after the cookie was reset or
+  expired, picking a language only relabelled the page: the URL kept its prefix (or lack of one) and the
+  filters, and a login that switched to the contact's language skipped its redirect. It now compares
+  with the language on screen.
+
+- **Signing in from the header opens the account dashboard** (PWP-1157). When the viewer query
+  answered more slowly than the cart query, the header sent the visitor to `/account` before the app
+  knew they were signed in; the account guard reloaded the page on `/login`, which showed "Already
+  logged in" (since PWP-1110 it went on to `/account` after a second wait). The header's login now
+  runs the shared `useAfterLogin`, which marks the visitor signed in as soon as the session cookie is
+  set, so `/account` opens directly from the header, the login page and magic-token login. The header
+  also no longer stores the full contact in `localStorage`, only the thin user hint.
+
+- **Self-registration, after review** (PWP-1151). A failed registration now also deletes the new
+  login (`contactDeleteAccount` / `customerDeleteAccount`), so the email can be used again, and finds a
+  contact the API created without returning its id through the new company. A customer registers
+  without the order-editor key (a contact still needs it). Invalid input no longer counts against the
+  registration limits, and the body cap is in bytes. Accounts get the shop's language instead of NL. A
+  signed-in account whose profile can't be read opens the account page instead of a form error. The
+  proxy refuses `customerRegister` from anyone and `customerAddressCreate` from guests.
+
+- **Order attachment downloads, after review** (PWP-1101). A file still streaming after 60 s was cut
+  off after its 200: the timeout now covers only the wait for the file host's answer, and a body that
+  sends nothing for 60 s is stopped. A download an hour or more into a session answered "login
+  required": the route renews an expired access token through `/api/auth/refresh` (the shared
+  renewer; single-flight `tryRefresh` now in `lib/auth/refresh.ts`), and answers at once with a 307 to
+  the same URL plus `_r=1`, carrying the new cookies, so a cancelled download can't lose the rotated
+  refresh token. Back on that marked URL still without a fresh token (the browser didn't keep the
+  cookies), it uses the renewed token directly instead of redirecting again. A refresh that didn't
+  complete (deadline, network, upstream 5xx) no longer reads as an ended session: `/api/auth/refresh`
+  answers 503 for it (401 only when upstream refused the token), `/api/graphql` answers a retryable
+  503 instead of going on as anonymous (which signed the visitor out), and the server-side caller
+  waits up to 35 s. Downloads are rate-limited per IP (30 a minute, 429 with `Retry-After`). The
+  download's login check is the uncached identity lookup that throws on no answer
+  (`fetchViewerFresh`): a failed lookup answers 502 with a logged reason instead of 401. With GraphQL
+  errors in the order query, a refusal that may come from a nulled field (owner, status, the
+  attachment) is 502, not 403 / 404. An order id beyond the GraphQL Int range is 404. The route also
+  takes an `Authorization: Bearer` header when there is no cookie. The error page gives the reason in
+  the page language: new labels `OrderAttachments.error401`, `error403`, `error404`, `error429`,
+  `error502` (temporary failures), `errorTooLarge` and `errorSource` (a file the shop can't deliver).
+  The order details page lists up to 100 attachments, not 12, once the app runs the SDK whose `order`
+  document asks for them: the order-read allowlist accepts that document and, until every app has it,
+  the previous one.
+- **Closed shops: review fixes** (PWP-1094). The home page, CMS pages and the blog now render only for a
+  Contact or Customer the API verifies (the rule the catalog uses): a forged `access_token` or
+  `refresh_token` cookie got past the proxy's cookie check and was served the CMS content in full; such a
+  visitor now lands on the login page. The proxy renews an expired access token from the refresh token
+  before the page renders (the same exchange as `/api/auth/refresh`, shared by concurrent requests), so a
+  buyer back after an hour gets their catalog instead of a 404; a refresh token that does not renew no
+  longer counts as a session. A CMS editor's draft preview passes the gate and `/api/cms/page`. Public
+  files at any depth (`/images/logo.svg`, fonts) and `/.well-known/` are no longer sent to the login page.
+  `PORTAL_PUBLIC_PATHS` entries with non-ASCII characters now match their percent-encoded URLs.
+- **Closed shops: session renewal follow-ups** (PWP-1094). The proxy and `/api/auth/refresh` (the
+  `/api/graphql` retry) share one renewer, so a page load and a GraphQL call with the same expired
+  session spend the refresh token once. A failed exchange (network, upstream 5xx) is logged and retried
+  on the next request instead of being kept for 30 s; a refusal is kept for 5 s. Router prefetches and
+  RSC navigations renew nothing (their cookies could land after a logout); the router loads such a page
+  as a document, which renews. Logout stops the old refresh token from renewing. A viewer lookup that
+  gets no answer is an error page, not the login page that sent a signed-in buyer straight back. The
+  login redirect keeps the query string. A renewed pair is reused for 30 s after the exchange settles
+  (one still running is shared, up to a 10 s deadline that counts as a failed call), so a slow exchange
+  is never spent twice and a stalled one holds no page. Any navigation renews, a CMS preview iframe
+  included. Only a token rejection (`EXCHANGE_REFRESH_TOKEN_ERROR`, `UNAUTHENTICATED`, a 401) counts as
+  a refusal; any other upstream error is a failed call, retried and never signing the buyer out. A
+  router prefetch or RSC navigation the closed-shop gate turns away reloads as a document instead of a
+  soft redirect to the login page, which a tab still showing the buyer as signed in bounced back from.
+- **Brand page review fixes** (PWP-1095). Each brand's `view_item_list` carries its own list id
+  (`brandEntityId`, case-folded as the `manufacturers` filter ignores case), so a second brand viewed
+  within 30 seconds is no longer dropped as a duplicate and GA4 gets a per-brand `item_list_id` and
+  `entity_id` instead of `brand` / null. The brand, search and category `view_item_list` report the
+  `item_count` the grid shows, not 0 (ProductGrid never calls `onPageItemCountChange`): a page the grid
+  fetched itself leaves out items without a name in the shop language, as the grid does, and `items[]`
+  lists those same items. The count comes from the response being tracked, so an interaction does not
+  re-send the previous page's event first. The product page links the manufacturer as stored, untrimmed, and the
+  brand page lists that exact name (the API's `manufacturers` filter does not ignore surrounding spaces),
+  so a manufacturer with a leading or trailing space no longer gets a "Brand: X" link to a 404; the
+  heading and title show the name trimmed. An unknown
+  brand answers 404 also when the URL carries a price the listing ignores (`?minPrice=abc`, or a price
+  range for a guest who may not see prices).
+- **Logging out clears the recently viewed products** (PWP-1096). The history in `localStorage` outlived
+  the session, so the next person on a shared browser saw what the previous one looked at. Logout, and
+  the clean-up after a dead session, now remove it with the other session keys. The `/csr` product and
+  cluster pages record a view once the product or cluster has loaded, not on mount, so an id that does
+  not resolve no longer enters the history; and once per id, so the reload that logout triggers (in this
+  tab or another) doesn't put the product back.
+- **Stock filter and account dashboard follow-ups** (PWP-1107):
+  - `?availability=in-stock:N` caps N at 99999. A larger N (past the API's Int range) failed the product
+    query.
+  - Search (`/search` and `/csr/search`): a filter that leaves no results keeps the filter panel and the
+    toolbar chips, and the grid shows "No products found". It used to show the no-results page for the term
+    with no way to undo the filter.
+  - Search analytics: the `search` event's dedupe key carries the price range and the stock filter,
+    `filters_active` counts an active price range and stock filter, and the events fire only for a response
+    that belongs to the current filters and page. A filter or page change used to send the previous
+    response's `results_count` (and a false `search_no_results`) under the new key, and the right event was
+    then dropped as a duplicate.
+  - An empty or non-numeric `?minPrice=` / `?maxPrice=` is no price bound (was `NaN`).
+  - `/csr/search` and `/csr/category`: "Clear all" no longer re-ticks the cleared filters (and the stock
+    filter) until the navigation finishes. These pages read the active filters from the URL, so the
+    `clearSignal` pulse rendered with the old URL; they drop the pulse and the panel clears when the URL does.
+  - Order statuses `VALIDATED` and `ORDER` (the latest-orders card's defaults) have en/nl labels, and the
+    Dutch card title is "Laatste bestellingen" (was "Lopende bestellingen", "ongoing orders").
+- **Order filters: the sort control's label and malformed URL dates** (PWP-1103). The orders, quotes and
+  quote-requests filters label the sort controls "Sort by" / "Sorteren op" (new `OrderList` label
+  `colSortInput`) instead of the raw "SortInput". A `dateFrom` / `dateTo` in the URL that is not a real
+  `YYYY-MM-DD` date is ignored instead of breaking the order list.
+- **Shops that are not Dutch or not in euros.** Found scaffolding a USD, EN/FR/ES, B2B shop:
+  - `config.currency` / `currencyCode` follow `NEXT_PUBLIC_CURRENCY_CODE` (the symbol derives from it,
+    `USD` → `$`) instead of a hardcoded `€` / `EUR`, and so does the punchout transfer's currency. A value
+    that isn't three letters falls back to `EUR` (`Intl` throws on it, in a module every page loads).
+  - `config.includeVAT` reads `NEXT_PUBLIC_PRICES_INCLUDE_TAX` (default incl. VAT). The no-cookie price default in the root layout,
+    `PriceContext` and the server's `readIncludeTaxCookie` follow `config.includeVAT`, so a net-price shop no
+    longer renders gross on the server and net after hydration. The VAT toggle's fallback (no CMS value)
+    follows it too.
+  - New `config.languages`, from the shipped locale folders (the list the proxy routes by). The CMS
+    `availableLanguages` fallback is that list instead of `EN,NL`, and the header's switcher only offers shop
+    languages.
+  - A contact whose profile language the shop doesn't ship (NL on an EN/FR/ES shop) is no longer switched into
+    it after login, and a stale `preferred_language` cookie for such a language is ignored (`isShopLanguage()`
+    in `resolveRequestLanguage`, `LanguageContext`, `useAfterLogin` and the header's login, which still goes
+    on to `/account`).
+- **Strapi serves the shop on a fresh database.** The CMS bootstrap grants the public role `find`/`findOne` on
+  the content the storefront reads (single types `find` only), once: a flag in Strapi's store keeps a revoked
+  permission revoked (a shop that reads Strapi with `STRAPI_API_TOKEN`). An author's `email` is private, so
+  the public API never answers it; `about` is not made public (the storefront doesn't read it). Before, every CMS read 403'd until
+  someone set the permissions in the admin; the seed script granted a partial set (no `page`,
+  `category-banner`) and now leaves it to the bootstrap.
+- **Tracking accepts a database name with `-`** (`my-shop`); it is backtick-quoted, so it was always safe.
+- **Tracking can share Strapi's MySQL database.** With no `TRACKING_DB_*` connection set and
+  `DATABASE_CLIENT=mysql`, tracking connects with Strapi's own `DATABASE_*` variables and defaults
+  (`cms/config/database.ts`), and `tracking:init` installs into that database. Strapi's `DATABASE_SSL_*` values apply
+  unless `TRACKING_DB_SSL` is set. `TRACKING_DB_*` still wins as a whole set: with any of its connection
+  variables set, an incomplete set leaves tracking unconfigured rather than writing into the CMS database.
+  Strapi on sqlite or postgres leaves tracking unconfigured.
+- The account addresses page used `text-md`, which is not a Tailwind class; the headings are `text-lg`.
+- **An over-limit purchaser can no longer check out or accept a quote above the limit.** Opening `/checkout`
+  directly sends them back to the cart (where "Send for authorization" is offered). For a contact with a
+  PURCHASER limit, `/api/graphql` answers 403 to: `cartProcess` with any status but `REQUEST` when the cart
+  (read with their own session: company, `total.totalNet`, `purchaseAuthorizationRequired`) is above the limit;
+  `orderSetStatus` to anything but `REQUEST` for an order this browser processed as a quote request above the
+  limit (flagged in the signed last-order cookie); and quote acceptance (`orderSetStatus` to NEW) when the
+  quote's `total.net` is above the limit for its company. A cart the API marks
+  `purchaseAuthorizationRequired: false` passes; an unreadable cart or quote is refused. A document with
+  `cartProcess` next to other fields is refused for everyone. The total incl. VAT is
+  compared, also with a core-ui that reads `totalGross`, and a 0 limit authorizes nothing. New label
+  `QuoteActions.overLimitMessage`.
+- **The purchase-limit check can no longer be stepped around** (PWP-1105). `/api/graphql` refuses
+  `cartValidateAndProcess`, which placed an order past the check, every order and tender mutation the
+  shop never sends (`orderCreate`, `orderUpdate`, `orderItemCreate`, `orderItemUpdate`,
+  `orderRevisionRestore`, `tenderStart`, `tenderProcess` and the rest, all but `orderSetStatus`), and
+  every order-status mutation. Every `cartProcess` reads the cart first, now with its `contactId`: a
+  contact's cart is processed only with that contact's own session (in any of its companies), a
+  company's cart without a contact only by a contact of that company, so leaving the session out (or
+  using another account) no longer skips the limit. A cart the shopper's own session can't read goes
+  on only for a guest or customer, and only when the order-editor key shows it belongs to no contact
+  and no company. An order processed as an over-limit quote request stays one whoever sends the
+  status change, signed in or not. The check asks the API who the viewer is each time it needs to (no
+  cache); a failed lookup refuses instead of counting as "no limit", as does an error that may hide
+  the limits (only one on the contact's company list is tolerated). Every other viewer lookup keeps a
+  viewer that came back despite errors on its sub-fields, so a signed-in user is never made anonymous
+  by one. A token the API doesn't accept is no viewer; a 401 for the API key or an unreadable answer
+  is a failed lookup. A quote without a company is measured against the contact's default company,
+  and one without a total counts as over. A purchaser's `cartProcess` runs only as the SDK's own
+  document, and the order it places is held from the moment its id is known while it is read back
+  with the order-editor key: when it came out above the limit (for a cart the API approved above the
+  limit: above that cart's own total by more than five cents) or can't be read, it is set to
+  `REQUEST` (tried twice, logged when it fails) and stays held, so the checkout can't make it an
+  order; otherwise the hold is lifted. The payment routes refuse a held order, and a payment
+  notification for one is logged and not processed. The server's record of held orders is the
+  authority (the last-order cookie's flag only mirrors it) and keeps a hold 30 days; it lives in the
+  process, so a shop on several instances needs a shared store for it. The refusals now say which
+  case it is: an order above the limit, a quote above the limit, or a checkout that couldn't be
+  checked. A refusal right after the proxy refreshed an expired session still hands the browser
+  the new session cookies, and a checkout step that meets an expired session upstream is not resent
+  with the refreshed token (the limit check ran with the old one): the 401 goes back with the new
+  cookies, and the shop resends it through the check.
+- **The product page shows the SKU** under the product name, as `/csr/product`, Vue and Nuxt do. The
+  server-rendered page had its own heading without one. New label `ProductDetail.sku`.
+- **A language switch sticks.** The proxy set `preferred_language` on every locale-prefixed request,
+  router prefetches and RSC fetches included, so a late prefetch of the old `/en/...` page could flip a
+  fresh switch to Dutch back to English. The cookie is now set on document loads only (told apart by the
+  browser's `Sec-Fetch-Dest` header, since Next strips the RSC headers before the proxy), and the client
+  syncs it on soft navigations to a prefixed URL.
+- **Only the shop's own locales count as a language prefix.** `detectLanguageFromPath` and
+  `stripLanguagePrefix` took any two-letter first segment for a language, so with the soft-navigation sync
+  above, a link to a CMS page such as `/hr` or `/ai` set the language preference to that code. They now
+  accept only the locales the proxy routes by (`locales/_locales.ts`).
+- **A language choice survives a browser restart.** The proxy wrote `preferred_language` as a session
+  cookie on every prefixed page load, replacing the client's one-year cookie. It now sets the same
+  one-year, `SameSite=Lax` cookie.
+- **Login returns to the page that asked for it, even with a cart to merge.** The login page read
+  `?redirect=` again after the post-login cart merge, by which time it had usually already navigated
+  there and the URL no longer carried it, so it went on to `/account`. The target is now read once. The
+  machines page's login guard replaces the history entry like the other guards, so Back no longer loops
+  into the login page, and a Ctrl/Cmd-click on the access-error page's "Sign in" opens a new tab again.
+- **Login returns to the page that asked for it.** The account pages, quick order, price request and
+  machines send a visitor to `/login?redirect=<page and query>`, and the login page lands there afterwards
+  (also honouring a `?redirect=` link). Only a path on the shop is followed; anything else falls back to
+  `/account`. The "log in" prompts on product, category, search and cluster pages, the CMS product blocks
+  and the access-error page return there too, an expired magic link keeps its redirect, and a signed-in
+  visitor opening `/login?redirect=` goes straight on.
+- **An add to cart during page load goes to the customer's cart.** The root layout seeds `AuthProvider` with
+  `hasSession` (an `access_token` cookie is present), so a signed-in visitor is authenticated from the first
+  render, and react-ui's `AddToCart` holds until the user has loaded. Before, an add in the first few hundred
+  milliseconds started a new anonymous cart. If the user then fails to load (and no hint was stored), the
+  session settles back to anonymous instead of staying "signed in, no user", and the company selection is
+  exposed only once the hint or user is there, so the first client render matches the server's.
+
 ## [1.24.4] - 2026-11-20
 
 ### Fixed

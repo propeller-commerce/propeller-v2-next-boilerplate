@@ -133,7 +133,10 @@ client**, so the API key and GraphQL endpoint stay secret):
 - `BOILERPLATE_GRAPHQL_ENDPOINT` - upstream GraphQL API endpoint
 - `BOILERPLATE_API_KEY` - API key injected server-side by the proxy
 - `BOILERPLATE_ORDER_EDITOR_API_KEY` - order-editor API key
-- `COOKIE_SIGNING_SECRET` - HMAC secret for the signed cookies (last order, registration,
+- `ORDER_ATTACHMENT_HOSTS` - comma-separated hosts order attachments may be downloaded from (https
+  only; an entry may carry a path prefix, `host/path/`). Default: Propeller's attachment buckets
+  `firebasestorage.googleapis.com/v0/b/attachments.helice.cloud/` and `…/staging.attachments.helice.cloud/`
+- `COOKIE_SIGNING_SECRET` - HMAC secret for the signed cookies (last order,
   punchout). Empty: derived from the order-editor key, with a warning. Set it in production
 - `BOILERPLATE_MENU_DEPTH` - menu nesting depth
 - `BOILERPLATE_DEFAULT_LANGUAGE` - default language (NL). Its `NEXT_PUBLIC_`
@@ -153,18 +156,28 @@ The two Propeller keys are server-only: neither is ever sent to the browser.
   - the checkout mutations (`orderSetStatus`, `triggerQuoteSendRequest`, `triggerOrderSendConfirm`)
     for the order this browser just placed (signed `propeller_last_order` cookie), once each, and quote
     acceptance for the logged-in owner's quotation;
-  - `contactRegister` into a company the logged-in contact manages, and the self-registration
-    documents (`companyCreate`, `companyAddressCreate`);
+  - `contactRegister` into a company the logged-in contact manages;
+  - self-registration (`/api/register`, `lib/account/register.ts`): the form posts once, and the
+    server creates the company, its contact and addresses from allowlisted fields, rate-limited per IP
+    and in total (`REGISTRATION_LIMIT_PER_IP`, `REGISTRATION_LIMIT_TOTAL`). It signs the new account
+    in and sets the session cookies itself, so no token reaches the browser, and a failed step deletes
+    what the earlier ones created. The proxy refuses `companyCreate` from anyone, and
+    `contactRegister` and `companyAddressCreate` from guests;
+  - authorization settings' contact logins (`/api/account/contact-login`): reading the contact,
+    `contactCreateAccount` and `contactDeleteAccount`, only when the logged-in contact (checked
+    upstream, uncached) manages every company that contact belongs to, and never on their own login;
   - order reads (`order`, `orders`, `orderGetPDF`, `quoteGetPDF`): only the verified owner's own,
     non-draft orders, or a guest's just-placed order. **Required for the account order pages**;
+  - order attachment downloads (`/api/orders/<id>/attachments/<attachmentId>`): the order's
+    attachment list, after the Bearer is verified, for the owner's own non-draft order only;
+    the file itself is fetched with the caller's own session token (Firebase Storage only);
   - the PSP routes (Mollie, MultiSafepay): order lookup, payment and status updates;
   - PunchOut setup: reading the buyer contact's shared secret and minting its magic token.
 
 The proxy forwards these elevated operations only as the installed SDK's own documents, matched by
 the sha256 of the printed document (`ELEVATED_MUTATION_DOCUMENT_HASHES` in
 `lib/graphql/orderEditorRouting.ts`, `ORDER_READ_DOCUMENT_HASHES` in
-`lib/graphql/orderReadRouting.ts`, `REGISTRATION_DOCUMENT_HASHES` in
-`lib/graphql/registrationRouting.ts`): the order-editor key would otherwise run any selection a
+`lib/graphql/orderReadRouting.ts`): the order-editor key would otherwise run any selection a
 caller adds. An SDK upgrade that changes one of those documents needs its hash updated. `npm test`
 fails first and names the document.
 
@@ -385,6 +398,43 @@ a logged-in session (and sends the shopper at most three confirmations a day).
 
 The price-request list form is rendered by the UI package, so it cannot send the
 honeypot field yet; the server honours it as soon as it does.
+
+## Content Security Policy
+
+Every page response carries a CSP with a fresh nonce (`proxy.ts`, `lib/http/csp.ts`): a
+script runs only with that response's nonce, so HTML injected into a page (CMS text, a
+description, a rendering bug) can't run script or inline handlers (`onerror=…`). Next puts the
+nonce on its own scripts, the layout on the Prepr and Google tags, and `'strict-dynamic'` trusts
+what those load (gtag, reCAPTCHA). Inline styles stay allowed.
+
+Adding a script of your own:
+
+- **A `src` script** works in any component, without a nonce prop: Next nonces its preload during
+  the render and its (nonced) runtime adds the script, which `'strict-dynamic'` trusts:
+  ```tsx
+  <Script src="https://example.com/widget.js" strategy="afterInteractive" />
+  ```
+- **An inline script** (`<Script id="…">{`…`}</Script>`) belongs in the root layout
+  (`app/layout.tsx`), with the `nonce` the layout already reads from `x-nonce`. Don't read
+  `x-nonce` for one in a page or nested layout: after a client-side navigation those render in an
+  RSC request, which gets a new nonce that the document's CSP doesn't know.
+- **From client code**, create a `<script src="…">` element in a component or module of the app:
+  code that runs with the nonce may add scripts (`'strict-dynamic'`). Keep the code in a file: an
+  inline script created at runtime (`el.textContent = …`) has only `'strict-dynamic'` to trust it,
+  and browsers without it (nonce support only) block it, as `https:` covers `src` scripts alone.
+- No inline event handlers in markup (`onclick="…"`): they can't carry a nonce. Use React
+  handlers.
+- **Google Tag Manager** (`NEXT_PUBLIC_GTM_KEY`): the container loader hands the nonce to gtm.js, and
+  GTM puts it on the scripts of Custom HTML tags. Custom JavaScript variables need `'unsafe-eval'`,
+  which production doesn't allow, so they evaluate to `undefined`: use Custom Templates instead
+  ([Google's CSP guide](https://developers.google.com/tag-platform/security/guides/csp)).
+
+Violations are reported to `/api/csp-report` and logged once per kind an hour (`[csp] blocked …`),
+with the page path only. `CSP_MODE=report-only` keeps the previous policy (`'unsafe-inline'`) enforced
+and only reports the nonce policy: use it while you check a new third-party script, then remove it.
+
+Pages render per request (the layout reads cookies), so a nonce costs no caching. The GraphQL data
+cache (`tagFor`) is per fetch and unaffected.
 
 ## Strapi preview
 

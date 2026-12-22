@@ -1,3 +1,5 @@
 {
-  "additionalSurcharges": "Additional surcharges:"
+  "additionalSurcharges": "Additional surcharges:",
+  "brand": "Brand",
+  "sku": "SKU"
 }

@@ -95,7 +95,6 @@ export default function SearchPage() {
     }), [filters, gridFilters]);
   const [priceBoundsMin, setPriceBoundsMin] = useState<number | undefined>();
   const [priceBoundsMax, setPriceBoundsMax] = useState<number | undefined>();
-  const [clearSignal, setClearSignal] = useState(0);
   const [itemsFound, setItemsFound] = useState<number>(0);
   const [pageItemCount, setPageItemCount] = useState<number>(0);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('list');
@@ -116,12 +115,20 @@ export default function SearchPage() {
   const itemStockLabels = useTranslations('ItemStock');
   const productPriceLabels = useTranslations('ProductPrice');
 
-  // True when a search term is present, the grid has finished loading, and
-  // the server returned zero matches. Drives the simplified empty-state UI
-  // that hides the filter sidebar / toolbar / pagination and offers a
-  // homepage link.
+  // True when a search term is present, no filter is active, the grid has
+  // finished loading, and the server returned zero matches. Drives the
+  // simplified empty-state UI that hides the filter sidebar / toolbar /
+  // pagination and offers a homepage link. Zero hits with a filter active
+  // keeps the filters and chips so the shopper can undo it.
   const hasNoResults =
-    !!term && !filtersLoading && itemsFound === 0 && productsResponse !== null;
+    !!term &&
+    !Object.values(filters).some((v) => v.length > 0) &&
+    minPrice === undefined &&
+    maxPrice === undefined &&
+    availability === 'all' &&
+    !filtersLoading &&
+    itemsFound === 0 &&
+    productsResponse !== null;
 
   /**
    * The listing URL for a state, without navigating. Lets the pagination
@@ -244,8 +251,11 @@ export default function SearchPage() {
     updateURL(filters, 1, minPrice, maxPrice, offset, newSortField, newSortOrder || (sortOrder as 'ASC' | 'DESC'), availability, minStock);
   };
 
+  // No clearSignal pulse here: the panel's active filters come from the URL,
+  // which changes only when router.push commits, so a pulse rendered with the
+  // old URL and re-ticked what it had just cleared. GridFilters' adopt effects
+  // clear the panel once the URL changes.
   const clearAllFilters = () => {
-    setClearSignal(s => s + 1);
     updateURL({}, 1, undefined, undefined, offset, sortField as string, sortOrder as 'ASC' | 'DESC', 'all', MIN_STOCK_THRESHOLD);
   };
 
@@ -281,7 +291,6 @@ export default function SearchPage() {
                   onClearFilters={clearAllFilters}
                   isMobile={false}
                   collapsed={true}
-                  clearSignal={clearSignal}
                   activeTextFilters={filters}
                   activePriceMin={minPrice}
                   activePriceMax={maxPrice}

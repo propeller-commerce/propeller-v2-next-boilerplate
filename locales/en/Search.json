@@ -1,5 +1,8 @@
 {
   "allProducts": "All products",
+  "brandEmptyBrowse": "Browse our other products from the homepage.",
+  "brandEmptyTitle": "No products found for brand",
+  "brandTitle": "Brand",
   "emptyBrowse": "Try adjusting your search term, or browse our products from the homepage.",
   "emptyGoHome": "Go to homepage",
   "emptyTitle": "No products found for",

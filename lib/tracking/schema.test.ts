@@ -174,6 +174,7 @@ test('an unusable database name is refused with a readable message', () => {
   // alternative is a baffling syntax error from the server.
   assert.throws(() => quoteIdent('a`b; DROP'), /Unusable database name/);
   assert.equal(quoteIdent('propeller_analytics'), '`propeller_analytics`');
+  assert.equal(quoteIdent('my-shop'), '`my-shop`');
 });
 
 test('creating the database is a separate statement from creating tables', () => {

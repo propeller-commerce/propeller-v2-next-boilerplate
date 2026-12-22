@@ -17,17 +17,16 @@ import { PriceToggle } from '@propeller-commerce/propeller-v2-react-ui';
 import { services } from '@/lib/api';
 import { cn } from '@/lib/utils';
 import { Menu as MenuIcon, ChevronDown, Check, Globe, Search as SearchIcon, X as XIcon } from 'lucide-react';
-import { config, localizeHref, stripLanguagePrefix } from '@/data/config';
+import { config, isShopLanguage, localizeHref, stripLanguagePrefix } from '@/data/config';
 import { useTranslations } from '@/lib/i18n/client';
 import { restoreManagerCart } from '@/utils/cartHelpers';
 import { CartIconAndSidebar } from '@propeller-commerce/propeller-v2-react-ui';
 import { AccountIconAndMenu } from '@propeller-commerce/propeller-v2-react-ui';
 import { CompanySwitcher } from '@propeller-commerce/propeller-v2-react-ui';
 import { useCompany } from '@/context/CompanyContext';
-import { Cart, Company, Contact, Customer } from '@propeller-commerce/propeller-sdk-v2';
+import { Cart, Contact, Customer } from '@propeller-commerce/propeller-sdk-v2';
 import { fetchActiveCart as fetchActiveCartShared } from '@propeller-commerce/propeller-v2-react-ui';
-import { mergeAnonymousCart } from '@propeller-commerce/propeller-v2-react-ui';
-import { initCart } from '@propeller-commerce/propeller-v2-react-ui';
+import { useAfterLogin } from '@/lib/useAfterLogin';
 
 /**
  * Props for the Header.
@@ -52,10 +51,11 @@ export default function Header({ menuTree }: HeaderProps = {}) {
   const router = useRouter();
   const pathname = usePathname();
   const { cart, saveCart, clearCart } = useCart();
-  const { state, logout, updateUser, isAuthManagerForCompany } = useAuth();
+  const { state, logout, isAuthManagerForCompany } = useAuth();
   const { selectedCompany, setSelectedCompany } = useCompany();
   const { includeTax, setIncludeTax } = usePrice();
   const { language, setLanguage } = useLanguage();
+  const runAfterLogin = useAfterLogin();
   const globalData = useGlobal();
   // Server-resolved (env override, else the channel's catalog root). Only used
   // when `menuTree` is absent — i.e. the client-only pages that import this
@@ -124,13 +124,15 @@ export default function Header({ menuTree }: HeaderProps = {}) {
 
   // CMS settings with defaults
   const topBarEnabled = globalData?.topBarEnabled ?? true;
-  const showVatToggle = globalData?.showVatToggle ?? true;
+  const showVatToggle = globalData?.showVatToggle ?? config.includeVAT;
   const showLanguageSwitcher = globalData?.showLanguageSwitcher ?? true;
-  const availableLanguages = globalData?.availableLanguages ?? ['EN', 'NL'];
-  const showSearch = globalData?.showSearch ?? true;
+  const availableLanguages = (globalData?.availableLanguages ?? config.languages).filter(isShopLanguage);
+  // Closed shop: a visitor gets no catalog parts in the header.
+  const catalogLocked = config.portal.mode === 'closed' && !state.isAuthenticated;
+  const showSearch = (globalData?.showSearch ?? true) && !catalogLocked;
   const showAccount = globalData?.showAccount ?? true;
-  const showCart = globalData?.showCart ?? true;
-  const showCategoriesMenu = globalData?.showCategoriesMenu ?? true;
+  const showCart = (globalData?.showCart ?? true) && !catalogLocked;
+  const showCategoriesMenu = (globalData?.showCategoriesMenu ?? true) && !catalogLocked;
   const categoriesMenuLabel = globalData?.categoriesMenuLabel || headerLabels.browseCategories;
   const topBarAnnouncementEnabled = globalData?.topBarAnnouncementEnabled ?? false;
 
@@ -430,75 +432,15 @@ export default function Header({ menuTree }: HeaderProps = {}) {
                     loginFormLabels={loginFormLabels}
                     cart={cart as Cart | null}
                     afterLogin={async (user, accessToken, refreshToken, expiresAt, anonymousCart) => {
-                      localStorage.setItem('user', JSON.stringify(user));
-                      updateUser(user);
-
-                      if ((user as Contact).company) {
-                        setSelectedCompany((user as Contact).company as Company);
-                      }
-
-                      // Persist the token in the httpOnly cookie (server-side),
-                      // not localStorage. Survives reloads via the proxy.
-                      if (accessToken) {
-                        await fetch('/api/auth/session', {
-                          method: 'POST',
-                          headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ accessToken, refreshToken }),
-                        });
-                      }
-
-                      // Dispatch event for AuthContext
-                      if (typeof window !== 'undefined') {
-                        window.dispatchEvent(new CustomEvent('userLoggedIn'));
-                      }
-
-                      const userLang = (user as Contact | Customer).primaryLanguage;
-
-                      const company = (user as Contact).company;
-                      let targetCart = await fetchActiveCart(user as Contact | Customer, company?.companyId);
-
-                      if (anonymousCart?.items?.length) {
-                        if (!targetCart) {
-                          targetCart = await initCart({
-                            services,
-                            user: user as Contact | Customer,
-                            companyId: company?.companyId,
-                            language,
-                            imageSearchFilters: config.imageSearchFiltersGrid,
-                            imageVariantFilters: config.imageVariantFiltersSmall,
-                          });
-                        }
-                        // After the guard above, `initCart` returned a non-null Cart;
-                        // `let` re-assignment loses CFA narrowing across awaits, so
-                        // re-bind to a non-null local for the rest of the block.
-                        const liveCart: Cart = targetCart!;
-                        const merged = await mergeAnonymousCart({
-                          services,
-                          targetCartId: liveCart.cartId,
-                          anonymousCart,
-                          language,
-                          imageSearchFilters: config.imageSearchFiltersGrid,
-                          imageVariantFilters: config.imageVariantFiltersSmall,
-                        });
-                        const finalCart: Cart = merged ?? liveCart;
-
-                        if (anonymousCart.cartId && anonymousCart.cartId !== finalCart.cartId) {
-                          try {
-                            await services.cart.deleteCart({ id: anonymousCart.cartId });
-                          } catch (e) {
-                            console.error('[auth] Failed to delete anonymous cart', e);
-                          }
-                        }
-
-                        saveCart(finalCart);
-                      }
-
-                      // Last: setLanguage navigates, which would abort the cart work above.
-                      if (userLang && userLang !== language) {
-                        setLanguage(userLang, '/account');
-                        return;
-                      }
-                      router.push(localizeHref('/account', language));
+                      const { effectiveLanguage, navigated } = await runAfterLogin(
+                        user,
+                        accessToken,
+                        refreshToken,
+                        expiresAt,
+                        anonymousCart,
+                        '/account',
+                      );
+                      if (!navigated) router.push(localizeHref('/account', effectiveLanguage));
                     }}
                     onMenuItemClick={(href) => router.push(href)}
                     onLogoutClick={async () => {

@@ -1,4 +1,4 @@
-import { Cart } from '@propeller-commerce/propeller-sdk-v2';
+import type { Cart } from '@propeller-commerce/propeller-sdk-v2';
 
 /**
  * Recursively strips underscore-prefixed keys from SDK class instances
@@ -18,10 +18,7 @@ function deepPlain(obj: unknown): unknown {
   return obj;
 }
 
-/**
- * Converts a Cart object to a plain object without private property prefixes
- * This is used when saving to localStorage
- */
+/** The cart as stored in localStorage: every field the SDK cart query returns except `contact` (PII). */
 export const serializeCart = (cart: Cart): string => {
   const cleanCart = {
     cartId: cart.cartId,
@@ -47,6 +44,16 @@ export const serializeCart = (cart: Cart): string => {
     paymentData: deepPlain(cart.paymentData),
     postageData: deepPlain(cart.postageData),
     taxLevels: deepPlain(cart.taxLevels),
+    extra3: cart.extra3,
+    extra4: cart.extra4,
+    orderStatus: cart.orderStatus,
+    unOrderableItems: deepPlain(cart.unOrderableItems),
+    createdBy: cart.createdBy,
+    lastModifiedBy: cart.lastModifiedBy,
+    appliedIncentives: deepPlain(cart.appliedIncentives),
+    valuePoints: cart.valuePoints,
+    shippingMethods: deepPlain(cart.shippingMethods),
+    purchaseAuthorizationRequired: cart.purchaseAuthorizationRequired,
   };
 
   return JSON.stringify(cleanCart);

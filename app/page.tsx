@@ -7,9 +7,8 @@ import { getPage } from '@/lib/cms';
 import { readForwardedPreprHeaders } from '@/lib/preprHeaders';
 import HomeFallback from '@/components/cms/HomeFallback';
 import {
-  fetchMenu,
-  getAnonymousInfraLocalized,
-  resolveBaseCategoryId,
+  fetchChromeMenu,
+  requireClosedShopViewer,
   resolveRequestLanguage,
 } from '@/lib/server';
 
@@ -18,6 +17,9 @@ export default async function Home({
 }: {
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
+  // Closed shop: no CMS content for a visitor the API does not know.
+  await requireClosedShopViewer('/', searchParams);
+
   // One resolver for the whole app: URL prefix, then cookie, then default.
   // Reading the cookie alone made a prefixed URL lose to a stale value.
   const locale = await resolveRequestLanguage();
@@ -51,7 +53,7 @@ export default async function Home({
       noStore: true,
       preview,
     }),
-    fetchMenu(await getAnonymousInfraLocalized(), await resolveBaseCategoryId()),
+    fetchChromeMenu(),
   ]);
 
   return (

@@ -6,8 +6,8 @@ import React, { createContext, useContext, useReducer, useEffect, ReactNode, use
 import { useRouter } from 'next/navigation';
 import { authService } from '@/lib/services/AuthService';
 import { graphqlClient } from '@/lib/api';
-import { toPlain } from '@propeller-commerce/propeller-v2-react-ui';
-import { config, localizeHref } from '@/data/config';
+import { RECENTLY_VIEWED_STORAGE_KEY, toPlain } from '@propeller-commerce/propeller-v2-react-ui';
+import { config, localizeHref, PORTAL_MODE } from '@/data/config';
 // Side-effect import, and it must stay the FIRST thing that touches
 // localStorage: the reconcile drops caches written by an older build, and the
 // providers below read storage in their useState initialisers. Module
@@ -20,6 +20,10 @@ import { getTranslations } from '@/lib/i18n/server';
 import { track } from '@/lib/tracking';
 
 type User = Contact | Customer;
+
+// What a session leaves in localStorage, its recently viewed products included:
+// the next person on a shared browser inherits none of it.
+const SESSION_STORAGE_KEYS = ['user', 'cart', 'selected_company', 'accessToken', 'access_token', 'refreshToken', 'refresh_token', 'expiresAt', RECENTLY_VIEWED_STORAGE_KEY];
 
 interface AuthState {
   /**
@@ -51,6 +55,8 @@ interface AuthContextType {
   clearError: () => void;
   updateUser: (userData: Partial<User>) => void;
   refreshUser: () => Promise<void>;
+  /** Signed in from the thin hint once the session cookie is set; the full user follows. */
+  markSignedIn: (user: Contact | Customer) => void;
   isAuthManagerForCompany: (user: Contact | Customer | null, companyId: number | undefined) => boolean;
 }
 
@@ -65,7 +71,11 @@ type AuthAction =
   // Instant-paint hydration from the localStorage hint — sets the thin
   // `userHint` + `isAuthenticated`, but leaves `user` null until the
   // companion getViewer() call resolves.
-  | { type: 'AUTH_HINT'; payload: { userHint: UserHint } };
+  | { type: 'AUTH_HINT'; payload: { userHint: UserHint } }
+  // Mount check found no session cookie; ignored if a login already completed.
+  | { type: 'AUTH_NO_SESSION' }
+  // Mount check finished: without a user or hint, the seeded session is not trusted.
+  | { type: 'AUTH_SETTLED' };
 
 const initialState: AuthState = {
   user: null,
@@ -115,6 +125,12 @@ const authReducer = (state: AuthState, action: AuthAction): AuthState => {
         isLoading: false,
         error: action.payload,
       };
+    case 'AUTH_NO_SESSION':
+      if (state.user) return { ...state, isLoading: false };
+      return { ...state, user: null, userHint: null, accessToken: null, isAuthenticated: false, isLoading: false };
+    case 'AUTH_SETTLED':
+      if (state.user || state.userHint) return { ...state, isLoading: false };
+      return { ...state, isAuthenticated: false, isLoading: false };
     case 'AUTH_LOGOUT':
       return {
         ...state,
@@ -149,6 +165,8 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 interface AuthProviderProps {
   children: ReactNode;
+  /** The request carried a session cookie: authenticated from the first render, before the user loads. */
+  hasSession?: boolean;
 }
 
 // Strip SDK underscore prefixes off the cached user payload.
@@ -172,8 +190,8 @@ const authChannel: BroadcastChannel | null =
     ? new BroadcastChannel('auth')
     : null;
 
-export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
-  const [state, dispatch] = useReducer(authReducer, initialState);
+export const AuthProvider: React.FC<AuthProviderProps> = ({ children, hasSession = false }) => {
+  const [state, dispatch] = useReducer(authReducer, hasSession, (session) => ({ ...initialState, isAuthenticated: session }));
   const router = useRouter();
   const logoutTimerRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -243,7 +261,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       // a transient error doesn't sign the user out.
       if (classifyApiError(e) === 'forbidden') {
         if (typeof window !== 'undefined') {
-          for (const key of ['user', 'cart', 'selected_company', 'accessToken', 'access_token', 'refreshToken', 'refresh_token', 'expiresAt']) {
+          for (const key of SESSION_STORAGE_KEYS) {
             localStorage.removeItem(key);
           }
           // Clear the httpOnly cookies server-side too, so a reload doesn't
@@ -280,9 +298,9 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         if (cancelled) return;
 
         if (!authenticated) {
-          // No session cookie — drop any stale hint and finish loading.
+          // No session cookie — drop any stale hint and settle on anonymous.
           localStorage.removeItem('user');
-          dispatch({ type: 'SET_LOADING', payload: false });
+          dispatch({ type: 'AUTH_NO_SESSION' });
           return;
         }
 
@@ -307,13 +325,12 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
         await refreshUser();
         if (cancelled) return;
 
-        // If we had no valid hint AND getViewer() returned nothing, settle
-        // the loading flag so the UI doesn't spin forever.
-        dispatch({ type: 'SET_LOADING', payload: false });
+        // Without a user or hint (viewer failed or empty), stop trusting the seeded session.
+        dispatch({ type: 'AUTH_SETTLED' });
       } catch (error) {
         if (cancelled) return;
         console.error('Error initializing auth:', error);
-        dispatch({ type: 'SET_LOADING', payload: false });
+        dispatch({ type: 'AUTH_SETTLED' });
       }
     };
 
@@ -377,7 +394,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     if (typeof window !== 'undefined') {
       // `access_token` is the SDK's own DEFAULT_TOKEN_STORAGE_KEY; clear it too
       // so any legacy/stale token left by an older build is removed on logout.
-      for (const key of ['user', 'cart', 'selected_company', 'accessToken', 'access_token', 'refreshToken', 'refresh_token', 'expiresAt']) {
+      for (const key of SESSION_STORAGE_KEYS) {
         localStorage.removeItem(key);
       }
     }
@@ -390,8 +407,8 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     // CustomEvent never does. Other tabs clear their session on receipt.
     authChannel?.postMessage('logout');
 
-    // Redirect to home
-    router.push(localizeHref('/', lang));
+    // Home, or the login page in a closed shop (home would only redirect there).
+    router.push(localizeHref(config.portal.mode === PORTAL_MODE.CLOSED ? '/login' : '/', lang));
   }, [router]);
 
   // Session timeout logic
@@ -452,6 +469,11 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
       if (hint) localStorage.setItem('user', JSON.stringify(hint));
     }
   }, [state.user]);
+
+  const markSignedIn = useCallback((user: Contact | Customer): void => {
+    const hint = pickUserHint(user);
+    if (hint) dispatch({ type: 'AUTH_HINT', payload: { userHint: hint } });
+  }, []);
 
   const isAuthManagerForCompany = (user: Contact | Customer | null, companyId: number | undefined): boolean => {
     if (!user || !companyId || !('contactId' in user)) return false;
@@ -522,6 +544,7 @@ export const AuthProvider: React.FC<AuthProviderProps> = ({ children }) => {
     clearError,
     updateUser,
     refreshUser,
+    markSignedIn,
     isAuthManagerForCompany
   };
 

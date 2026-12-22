@@ -5,6 +5,7 @@ import {
   createSpentLog,
   elevatedMutationFlag,
   isOwnQuotation,
+  quoteOverLimit,
   parseDocument,
   placedOrderId,
   quoteAcceptOrderId,
@@ -260,4 +261,28 @@ test('a reserved checkout flag is released when the upstream call throws or fail
   // No reservation: only runs the call.
   assert.deepEqual(await settleReserved(log, null, async () => ({ ok: false }), failed), { ok: false });
   assert.equal(log.flags(4711), 'c');
+});
+
+test('an over-limit purchaser may not accept a quote above the limit for its company', () => {
+  const answer = (order: unknown) => ({ data: { order } });
+  const viewer = { type: 'Contact', userId: 73, purchaserLimits: [{ companyId: 11, limit: 500 }] };
+  assert.equal(quoteOverLimit(answer({ companyId: 11, total: { net: 600 } }), viewer), true);
+  assert.equal(quoteOverLimit(answer({ companyId: 11, total: { net: 500 } }), viewer), false);
+  // Another company's quote, a contact without a PURCHASER config, a customer.
+  assert.equal(quoteOverLimit(answer({ companyId: 12, total: { net: 9999 } }), viewer), false);
+  assert.equal(quoteOverLimit(answer({ companyId: 11, total: { net: 9999 } }), { type: 'Contact', userId: 74 }), false);
+  assert.equal(quoteOverLimit(answer({ companyId: 11, total: { net: 9999 } }), { type: 'Customer', userId: 9 }), false);
+  // A 0 limit authorizes nothing.
+  const zero = { type: 'Contact', userId: 73, purchaserLimits: [{ companyId: 11, limit: 0 }] };
+  assert.equal(quoteOverLimit(answer({ companyId: 11, total: { net: 1 } }), zero), true);
+});
+
+test('a quote without a company counts for the default company, and one without a total is over', () => {
+  const answer = (order: unknown) => ({ data: { order } });
+  const viewer = { type: 'Contact', userId: 73, companyId: 11, purchaserLimits: [{ companyId: 11, limit: 500 }] };
+  assert.equal(quoteOverLimit(answer({ companyId: null, total: { net: 600 } }), viewer), true);
+  assert.equal(quoteOverLimit(answer({ total: { net: 400 } }), viewer), false);
+  for (const total of [null, {}, { net: null }, { net: 'x' }]) {
+    assert.equal(quoteOverLimit(answer({ companyId: 11, total }), viewer), true, JSON.stringify(total));
+  }
 });

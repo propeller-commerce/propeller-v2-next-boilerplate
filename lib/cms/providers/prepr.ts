@@ -1,4 +1,5 @@
 import type { CmsProvider, CmsPageOptions, CmsArticleOptions } from '../core';
+import { config } from '@/data/config';
 import { sanitizeRichText } from '../sanitize';
 import type {
   CmsImage,
@@ -420,7 +421,7 @@ function normalizePage(raw: any): CmsPage {
 }
 
 function normalizeGlobal(raw: any): CmsGlobal {
-  const langString = raw.availableLanguages || raw.available_languages || 'EN,NL';
+  const langString = raw.availableLanguages || raw.available_languages || config.languages.join(',');
   return {
     siteName: raw.siteName || raw.site_name || '',
     siteDescription: raw.siteDescription || raw.site_description || '',
@@ -432,7 +433,7 @@ function normalizeGlobal(raw: any): CmsGlobal {
     topBarPhone: raw.topBarPhone || raw.top_bar_phone || null,
     topBarAnnouncement: raw.topBarAnnouncement || raw.top_bar_announcement || null,
     topBarAnnouncementEnabled: raw.topBarAnnouncementEnabled ?? raw.top_bar_announcement_enabled ?? false,
-    showVatToggle: raw.showVatToggle ?? raw.show_vat_toggle ?? true,
+    showVatToggle: raw.showVatToggle ?? raw.show_vat_toggle ?? config.includeVAT,
     showLanguageSwitcher: raw.showLanguageSwitcher ?? raw.show_language_switcher ?? true,
     availableLanguages: String(langString).split(',').map((l: string) => l.trim()).filter(Boolean),
     showSearch: raw.showSearch ?? raw.show_search ?? true,

@@ -40,8 +40,10 @@ import {
 } from '@propeller-commerce/propeller-v2-react-ui';
 import { type Availability, MIN_STOCK_THRESHOLD } from '@propeller-commerce/propeller-v2-core-ui';
 import { config, localizeHref } from '@/data/config';
+import { loginHref } from '@/lib/loginReturn';
 import { useCart } from '@/context/CartContext';
 import { useLanguage } from '@/context/LanguageContext';
+import { shownItems } from '@/lib/catalog/shownItems';
 import { parseListingParams, serializeAvailability, type ListingParams } from '@/lib/listingParams';
 import { useTranslations } from '@/lib/i18n/client';
 import { useHoverPrefetch } from '@/lib/useHoverPrefetch';
@@ -142,7 +144,6 @@ export default function CategoryIsland({
   const [itemsFound, setItemsFound] = useState<number>(
     () => (initialCategory.products as ProductsResponse | undefined)?.itemsFound ?? 0
   );
-  const [pageItemCount, setPageItemCount] = useState<number>(0);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('list');
   const [filtersLoading, setFiltersLoading] = useState(false);
   const [productsResponse, setProductsResponse] = useState<ProductsResponse | null>(
@@ -151,6 +152,10 @@ export default function CategoryIsland({
 
   const { cart, saveCart } = useCart();
   const { language } = useLanguage();
+  // What ProductGrid shows of the response being tracked (it never calls onPageItemCountChange):
+  // the server's seeded response as given, one it fetched itself filtered by language.
+  const shownPageItems = shownItems(productsResponse?.items, language, productsResponse === initialCategory.products);
+  const pageItemCount = shownPageItems.length;
   const gridPaginationLabels = useTranslations('GridPagination');
   const categoryDescriptionLabels = useTranslations('CategoryDescription');
   const gridFiltersLabels = useTranslations('GridFilters');
@@ -485,12 +490,12 @@ export default function CategoryIsland({
   // renders that a filter/sort change produces for the same page.
   useEffect(() => {
     if (itemsFound <= 0) return;
-    trackViewItemList(categorySource, itemsFound, pageItemCount, productsResponse?.items as never, {
+    trackViewItemList(categorySource, itemsFound, pageItemCount, shownPageItems as never, {
       language,
       offset: productsResponse?.offset,
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [categoryId, currentPage, itemsFound, pageItemCount, productsResponse, language]);
+  }, [categoryId, currentPage, itemsFound, productsResponse, language]);
 
    
   const defaultSort = useMemo(
@@ -610,7 +615,6 @@ export default function CategoryIsland({
               }
             }}
             onItemsFoundChange={setItemsFound}
-            onPageItemCountChange={setPageItemCount}
             onLoadingChange={setFiltersLoading}
             page={currentPage}
             onPageChange={setCurrentPage}
@@ -636,7 +640,7 @@ export default function CategoryIsland({
             addToCartLabels={addToCartLabels}
             stockLabels={itemStockLabels}
             priceLabels={productPriceLabels}
-            onLoginClick={() => router.push(localizeHref('/login', language))}
+            onLoginClick={() => router.push(loginHref(language))}
           />
           </div>
 

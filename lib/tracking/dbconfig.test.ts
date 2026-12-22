@@ -14,6 +14,8 @@ const KEYS = [
   'TRACKING_DB_URL', 'TRACKING_DB_SOCKET', 'TRACKING_DB_HOST', 'TRACKING_DB_PORT',
   'TRACKING_DB_USER', 'TRACKING_DB_PASSWORD', 'TRACKING_DB_NAME', 'TRACKING_DB_SSL',
   'TRACKING_DB_POOL',
+  'DATABASE_CLIENT', 'DATABASE_HOST', 'DATABASE_PORT', 'DATABASE_USERNAME', 'DATABASE_PASSWORD',
+  'DATABASE_NAME', 'DATABASE_SSL', 'DATABASE_SSL_REJECT_UNAUTHORIZED', 'DATABASE_SSL_CA',
 ] as const;
 
 /** Set exactly the given vars, clearing the rest — env leaks between cases otherwise. */
@@ -30,6 +32,57 @@ function withEnv<T>(vars: Partial<Record<(typeof KEYS)[number], string>>, run: (
     }
   }
 }
+
+/* ── Shared CMS database (Strapi on MySQL) ──────────────────────────────── */
+
+test("Strapi's MySQL database is used when no TRACKING_DB_* connection is set", () => {
+  const out = withEnv(
+    { DATABASE_CLIENT: 'mysql', DATABASE_HOST: 'db', DATABASE_PORT: '3310', DATABASE_USERNAME: 'shop', DATABASE_PASSWORD: ' p ', DATABASE_NAME: 'my-shop' },
+    poolOptions
+  );
+  assert.ok(out);
+  assert.equal(out.host, 'db');
+  assert.equal(out.port, 3310);
+  assert.equal(out.user, 'shop');
+  assert.equal(out.password, ' p ');
+  assert.equal(out.database, 'my-shop');
+  assert.equal(out.ssl, undefined);
+});
+
+test("the shared database takes Strapi's defaults and TLS settings", () => {
+  const out = withEnv({ DATABASE_CLIENT: 'mysql', DATABASE_SSL: 'true', DATABASE_SSL_REJECT_UNAUTHORIZED: 'false' }, poolOptions);
+  assert.ok(out);
+  assert.equal(out.host, 'localhost');
+  assert.equal(out.user, 'strapi');
+  assert.equal(out.password, 'strapi');
+  assert.equal(out.database, 'strapi');
+  assert.deepEqual(out.ssl, { rejectUnauthorized: false });
+});
+
+test('TRACKING_DB_* wins as a whole set, even an incomplete one', () => {
+  const shared = { DATABASE_CLIENT: 'mysql', DATABASE_HOST: 'db', DATABASE_NAME: 'shop' };
+  const own = withEnv({ ...shared, TRACKING_DB_HOST: 't', TRACKING_DB_NAME: 'analytics' }, poolOptions);
+  assert.ok(own);
+  assert.equal(own.host, 't');
+  assert.equal(own.database, 'analytics');
+  assert.equal(own.user, 'root');
+  // A host without a name is a mistake to surface, not a cue to write into the CMS database.
+  assert.equal(withEnv({ ...shared, TRACKING_DB_HOST: 't' }, poolOptions), null);
+  // So is a name (or credentials) without a host.
+  assert.equal(withEnv({ ...shared, TRACKING_DB_NAME: 'analytics', TRACKING_DB_USER: 'u' }, poolOptions), null);
+  assert.equal(withEnv({ ...shared, TRACKING_DB_PASSWORD: 'p' }, poolOptions), null);
+});
+
+test("the shared database passes Strapi's CA, and TRACKING_DB_SSL wins over it", () => {
+  const shared = { DATABASE_CLIENT: 'mysql', DATABASE_SSL: 'true', DATABASE_SSL_CA: 'PEM' };
+  assert.deepEqual(withEnv(shared, poolOptions)?.ssl, { ca: 'PEM', rejectUnauthorized: true });
+  assert.deepEqual(withEnv({ ...shared, TRACKING_DB_SSL: 'skip-verify' }, poolOptions)?.ssl, { rejectUnauthorized: false });
+});
+
+test('Strapi on sqlite (its default) or postgres leaves tracking unconfigured', () => {
+  assert.equal(withEnv({ DATABASE_HOST: 'db', DATABASE_NAME: 'shop' }, poolOptions), null);
+  assert.equal(withEnv({ DATABASE_CLIENT: 'postgres', DATABASE_HOST: 'db', DATABASE_NAME: 'shop' }, poolOptions), null);
+});
 
 /* ── Nothing configured ─────────────────────────────────────────────────── */
 

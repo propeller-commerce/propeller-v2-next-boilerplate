@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRateLimiter } from './rateLimit.ts';
+import { createRateLimiter, hourlyLimit } from './rateLimit.ts';
 
 const rule = { limit: 3, windowMs: 60_000 };
 
@@ -48,4 +48,12 @@ test('the store never grows past maxKeys', () => {
   const rl = createRateLimiter({ now: clock().now, maxKeys: 10 });
   for (let i = 0; i < 100; i++) rl.hit(`ip-${i}`, rule);
   assert.ok(rl.size() <= 10);
+});
+
+test('hourly limits come from the environment: a whole number, 0 for none, else the default', () => {
+  assert.deepEqual(hourlyLimit(undefined, 30), { limit: 30, windowMs: 3_600_000 });
+  assert.deepEqual(hourlyLimit('', 30), { limit: 30, windowMs: 3_600_000 });
+  assert.equal(hourlyLimit(' 200 ', 30).limit, 200);
+  assert.equal(hourlyLimit('0', 30).limit, Number.MAX_SAFE_INTEGER);
+  for (const bad of ['-1', '1.5', 'many', '9999999']) assert.equal(hourlyLimit(bad, 30).limit, 30, bad);
 });

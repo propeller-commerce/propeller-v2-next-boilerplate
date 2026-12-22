@@ -146,6 +146,9 @@ test('awaitsPayment: only an UNFINISHED order, and a failed lookup is a no', asy
   assert.equal(await awaitsPayment('4711', async () => ({ status: 'UNFINISHED' })), true);
   assert.equal(await awaitsPayment(4711, async () => ({ status: 'NEW' })), false);
   assert.equal(await awaitsPayment(4711, async () => Promise.reject(new Error('down'))), false);
+  // An order held above a purchaser's limit is never finalized by a payment notification.
+  assert.equal(await awaitsPayment(4711, async () => ({ status: 'UNFINISHED' }), (id) => id === 4711), false);
+  assert.equal(await awaitsPayment(4712, async () => ({ status: 'UNFINISHED' }), (id) => id === 4711), true);
   let looked = false;
   assert.equal(await awaitsPayment('47 11', async () => ((looked = true), { status: 'UNFINISHED' })), false);
   assert.equal(looked, false);

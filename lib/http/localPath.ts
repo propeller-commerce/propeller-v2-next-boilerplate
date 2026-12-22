@@ -13,3 +13,14 @@ export function localPath(raw: string | null | undefined): string | undefined {
   if (path.includes('//') || path.includes('\\')) return undefined;
   return value;
 }
+
+/** Where login returns to: `?redirect=` when it is a path on this site (checked again after `strip`), else `fallback`. */
+export function returnTarget(search: string, strip: (path: string) => string, fallback = '/account'): string {
+  const raw = localPath(new URLSearchParams(search).get('redirect'));
+  return (raw && localPath(strip(raw))) || fallback;
+}
+
+/** `loginPath` with `?redirect=` set to the page that asked for the login. */
+export function withReturnTo(loginPath: string, current: string): string {
+  return `${loginPath}?redirect=${encodeURIComponent(current)}`;
+}

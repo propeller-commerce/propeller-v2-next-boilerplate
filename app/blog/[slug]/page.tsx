@@ -9,10 +9,11 @@ import PreprTrack from '@/components/cms/PreprTrack';
 import { getArticle } from '@/lib/cms';
 import { readForwardedPreprHeaders } from '@/lib/preprHeaders';
 import { getTranslations } from '@/lib/i18n/server';
-import { resolveRequestLanguage } from '@/lib/server';
+import { requireClosedShopViewer, resolveRequestLanguage } from '@/lib/server';
 
 interface ArticlePageProps {
   params: Promise<{ slug: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }
 
 // Blog posts render on-demand: the content is CMS-driven (and, under Prepr,
@@ -31,8 +32,10 @@ function formatDate(dateString: string | null) {
   });
 }
 
-export default async function ArticlePage({ params }: ArticlePageProps) {
+export default async function ArticlePage({ params, searchParams }: ArticlePageProps) {
   const { slug } = await params;
+  // Closed shop: no CMS content for a visitor the API does not know.
+  await requireClosedShopViewer(`/blog/${slug}`, searchParams);
   // One resolver for the whole app: URL prefix, then cookie, then default.
   // Reading the cookie alone made a prefixed URL lose to a stale value.
   const [locale, { isEnabled: preview }] = await Promise.all([

@@ -1,7 +1,7 @@
 import { Kind, type DocumentNode } from 'graphql';
 import type { VerifiedViewer } from '../auth/viewer.ts';
 import { inputArgument, isRequestedLastOrder, resolveArgument, toId, type SingleField } from './orderEditorRouting.ts';
-import { documentHash } from './registrationRouting.ts';
+import { documentHash } from './documentHash.ts';
 
 // Order reads only for their owner. The storefront key may answer `order` / `orders` for anyone, so
 // the proxy decides: the verified viewer's own orders, or this browser's last order for a guest, are
@@ -33,6 +33,14 @@ export const ORDER_READ_FIELDS: ReadonlySet<string> = new Set([
 // them. Only these run with the order-editor key: it would run any other selection as well
 // (Order.company → its contacts, a product's price for any company, cost prices).
 export const ORDER_READ_DOCUMENT_HASHES: Readonly<Record<string, string>> = {
+  order: '62e752b0fa1ab09489b3a233b092b7f0eee9803c2a0a7b5a3d6dbc8389995e43',
+  orders: '2a9df666eafa6d6a55947b742b673648717c3ae160156aa1f12aa9e24d874b11',
+  orderGetPDF: 'a9f804692bf13e7a0ea7e0187f64763ef469c835dc268167da3bb07444141c9e',
+  quoteGetPDF: '2a84632daa83105a22aa4f002fdbdffaaf46be7bc80ca07ecafe61d96e6a33ff',
+};
+// ponytail: the same documents of SDK 0.19, accepted next to the current ones so the apps and the SDK can ship
+// in any order (PWP-1165). Delete them once every app installs SDK 0.21.
+export const PREVIOUS_ORDER_READ_DOCUMENT_HASHES: Readonly<Record<string, string>> = {
   order: '77fa18953b2fb00d852f3590b6f37f52e0fbe1b5fda3769666ab8bf818fa8d67',
   orders: '6d98254c16406c4bcf45c843ff50d0acf17e8205d221c52c50b75041cc387bbd',
   orderGetPDF: '0ba45ae37e76772ee44907fbcf5bc75ec0367053f5ad3859a58d65c5e27fdd2b',
@@ -96,7 +104,9 @@ function isOwnSearch(input: Record<string, unknown> | null, viewer: VerifiedView
  */
 export async function mayReadOrder(doc: DocumentNode, single: SingleField | null, ctx: OrderReadContext): Promise<boolean> {
   const hash = documentHash(doc);
-  const name = Object.keys(ORDER_READ_DOCUMENT_HASHES).find((k) => ORDER_READ_DOCUMENT_HASHES[k] === hash);
+  const name = Object.keys(ORDER_READ_DOCUMENT_HASHES).find(
+    (k) => ORDER_READ_DOCUMENT_HASHES[k] === hash || PREVIOUS_ORDER_READ_DOCUMENT_HASHES[k] === hash,
+  );
   if (!name || !single) return false;
   const { viewer, variables } = ctx;
   if (!viewer) return name === 'order' && ctx.lastOrderId !== null && isRequestedLastOrder(single, variables, ctx.lastOrderId);

@@ -6,7 +6,7 @@ import Footer from '@/components/layout/Footer';
 import { PriceRequestList, usePriceRequest, type PriceRequestSubmitExtras } from '@propeller-commerce/propeller-v2-react-ui';
 import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
-import { localizeHref } from '@/data/config';
+import { loginHref } from '@/lib/loginReturn';
 import { useTranslations } from '@/lib/i18n/client';
 import toast from 'react-hot-toast';
 import { getRecaptchaToken, loadRecaptcha } from '@/lib/recaptcha/client';
@@ -29,7 +29,7 @@ export default function PriceRequestPage() {
   const authed = !state.isLoading && state.isAuthenticated;
   useEffect(() => {
     if (!state.isLoading && !state.isAuthenticated) {
-      window.location.replace(localizeHref('/login', language));
+      window.location.replace(loginHref(language));
     }
   }, [state.isLoading, state.isAuthenticated, language]);
 

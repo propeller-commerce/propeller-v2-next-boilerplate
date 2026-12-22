@@ -54,7 +54,8 @@ import { cache } from 'react';
 const taintObjectReference: (msg: string, obj: object) => void =
   (React as unknown as { experimental_taintObjectReference?: (msg: string, obj: object) => void })
     .experimental_taintObjectReference ?? (() => {});
-import { cookies, headers } from 'next/headers';
+import { cookies, draftMode, headers } from 'next/headers';
+import { redirect } from 'next/navigation';
 import { unstable_cache } from 'next/cache';
 import {
   GraphQLClient,
@@ -87,10 +88,13 @@ import {
 } from '@propeller-commerce/propeller-sdk-v2';
 import { createServices, toPlain, type Services, type MenuCategory } from '@propeller-commerce/propeller-v2-react-ui/shared';
 import { forVisitor } from './catalog/hidePrices';
-import { pricesHidden } from './catalog/priceVisibility';
+import { catalogHidden, menuForViewer, pricesHidden } from './catalog/priceVisibility';
 import { gateListingOptions } from './catalog/listingGate';
+import { getVerifiedViewer } from './auth/viewer';
+import { closedPortalRedirect, parsePublicPaths } from './http/closedPortal';
 import { buildInventoryFilter, type Availability } from '@propeller-commerce/propeller-v2-core-ui';
 import { retypeTextFilters } from './listingParams';
+import { buildSearchProductInput } from './catalog/searchInput';
 
 // ── Cache control: tags + revalidate window ─────────────────────────────────
 // (see `tagFor` below and the `cacheable` flag on `ServerInfra`)
@@ -112,7 +116,7 @@ export const ANONYMOUS_CACHE_TTL_SECONDS = 300;
  */
 export const TAG_CATALOG = 'catalog';
 
-type CacheableEntity = 'product' | 'category' | 'cluster' | 'menu' | 'search' | 'machine';
+type CacheableEntity = 'product' | 'category' | 'cluster' | 'menu' | 'search' | 'machine' | 'brand';
 
 /**
  * Constructs a Next.js cache tag for a cacheable entity. Single source of
@@ -129,7 +133,7 @@ import {
   imageVariantFiltersMedium,
   imageVariantFiltersLarge,
 } from '@/data/defaults';
-import { config } from '@/data/config';
+import { config, isShopLanguage } from '@/data/config';
 
 /** Statuses the storefront grid shows — mirrors the client `useProductSearch`. */
 const STOREFRONT_STATUSES: ProductStatus[] = [
@@ -249,7 +253,7 @@ async function readCookieAccessToken(): Promise<string | undefined> {
 async function readIncludeTaxCookie(): Promise<boolean> {
   const store = await cookies();
   const raw = store.get('price_include_tax')?.value;
-  if (raw === undefined) return true;
+  if (raw === undefined) return config.includeVAT;
   return raw === '1';
 }
 
@@ -284,10 +288,9 @@ function readPortalMode(): string {
   return raw;
 }
 
-// Semi-closed and closed shops must not send prices to visitors who are not logged in, and no
-// visitor gets the merchant's cost prices. The package's isContentHidden covers semi-closed only
-// (lib/catalog/priceVisibility.ts).
-function forViewer<T>(infra: ServerInfra, data: T): T {
+// No cost prices for anyone; no prices (semi-closed) or no catalog (closed) for an unknown viewer.
+function forViewer<T>(infra: ServerInfra, data: T): T | null {
+  if (catalogHidden(infra.portalMode, infra.user)) return null;
   return forVisitor(data, !pricesHidden(infra.portalMode, infra.user));
 }
 
@@ -451,7 +454,7 @@ export async function resolveRequestLanguage(): Promise<string> {
     const headerLocale = (await headers()).get('x-cms-locale');
     if (headerLocale) return headerLocale.toUpperCase();
     const cookieLocale = (await cookies()).get('preferred_language')?.value;
-    if (cookieLocale) return cookieLocale.toUpperCase();
+    if (isShopLanguage(cookieLocale)) return cookieLocale.toUpperCase();
   } catch {
     // Outside a request scope (build-time prerender) — fall back to default.
   }
@@ -531,6 +534,47 @@ export function getAnonymousInfra(): ServerInfra {
 export async function getAnonymousInfraLocalized(): Promise<ServerInfra> {
   const language = await resolveRequestLanguage();
   return { ...getAnonymousInfra(), language };
+}
+
+/** Anonymous cached infra for page chrome; the viewer's in a closed shop, which shows visitors no catalog. */
+export async function getChromeInfra(): Promise<ServerInfra> {
+  return readPortalMode() === 'closed' ? getServerInfra() : getAnonymousInfraLocalized();
+}
+
+/** The header menu tree; undefined in a closed shop without a known viewer, so the client asks the gated proxy. */
+export async function fetchChromeMenu(): Promise<MenuCategory[] | undefined> {
+  const infra = await getChromeInfra();
+  return menuForViewer(infra.portalMode, infra.user, async () => fetchMenu(infra, await resolveBaseCategoryId()));
+}
+
+const PORTAL_PUBLIC_PATHS = parsePublicPaths(process.env.PORTAL_PUBLIC_PATHS);
+
+type SearchParams = Record<string, string | string[] | undefined>;
+
+/**
+ * Closed shop: send a visitor to the login page before a CMS page renders, unless upstream verifies a
+ * Contact/Customer behind the session (catalogHidden's rule), the page is public or it is a CMS
+ * draft preview. The proxy only sees that a session cookie is there, which a forged one passes.
+ * `path` is the page's path without the language prefix; `searchParams` its query, kept for after
+ * the login. When upstream could not be asked, this throws (an error page the buyer can reload):
+ * the login page would only send a signed-in buyer straight back.
+ */
+export async function requireClosedShopViewer(path: string, searchParams?: Promise<SearchParams>): Promise<void> {
+  if (readPortalMode() !== 'closed') return;
+  const [draft, store, requestHeaders] = await Promise.all([draftMode(), cookies(), headers()]);
+  if (draft.isEnabled) return;
+  const viewer = await getVerifiedViewer(store.get('access_token')?.value, { orThrow: true });
+  if (!catalogHidden('closed', viewer)) return;
+  // The proxy forwards a URL's language prefix as x-cms-locale; the login page keeps it.
+  const locale = requestHeaders.get('x-cms-locale')?.toLowerCase() ?? '';
+  const prefix = /^[a-z]{2}$/.test(locale) ? `/${locale}` : '';
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries((await searchParams) ?? {})) {
+    for (const v of Array.isArray(value) ? value : value === undefined ? [] : [value]) query.append(key, v);
+  }
+  const search = query.toString() ? `?${query}` : '';
+  const target = closedPortalRedirect(prefix + (prefix && path === '/' ? '' : path), search, false, prefix ? [locale] : [], PORTAL_PUBLIC_PATHS);
+  if (target && target !== 'reload') redirect(target.pathname + target.search);
 }
 
 /** True when the request carries an `access_token` cookie (i.e. logged in). */
@@ -712,7 +756,9 @@ export async function fetchProduct(
   attributeNames?: string[]
 ): Promise<Product | null> {
   const priceInput = buildPriceInput(infra);
-  const userId = await listingUserId(infra);
+  // Not `listingUserId`: `product` and `cluster` refuse the channel's guest account by id. Sent
+  // nothing, the API applies that account's order lists itself (PWP-1162, CLOUD-4210).
+  const userId = resolveUserId(infra.user);
   const companyId = resolveCompanyId(infra);
   try {
     const result = await infra.services.product.getProduct(
@@ -782,6 +828,8 @@ export interface ListingFetchOptions {
   minStock?: number;
   /** Language override. Defaults to `infra.language`. */
   language?: string;
+  /** Exact manufacturer names to list (brand page). Honoured by `fetchSearch` only. */
+  manufacturers?: string[];
 }
 
 /**
@@ -1014,6 +1062,7 @@ export async function fetchCategory(
  * Server-side product search — the first page of results for a search term.
  * Mirrors the client `useProductSearch` term path: it queries the base
  * category (`baseCategoryId`) with a `term` + boosted `searchFields`.
+ * With `opts.manufacturers` (and an empty term) it is the brand page listing.
  *
  * `baseCategoryId` must be supplied by the caller (it lives in the consumer's
  * `data/config`, which this server module deliberately does not import).
@@ -1036,18 +1085,19 @@ export async function fetchSearch(
   const companyId = resolveCompanyId(infra);
   const priceInput = buildPriceInput(infra);
 
-  const categoryProductSearchInput: CategoryProductSearchInput = {
+  const categoryProductSearchInput = buildSearchProductInput({
     language: lang,
     page: opts.page ?? 1,
     offset: opts.offset ?? 12,
     statuses: STOREFRONT_STATUSES,
-    hidden: false,
-    ...(term && { term, searchFields: SEARCH_FIELDS }),
+    term,
+    searchFields: SEARCH_FIELDS,
+    manufacturers: opts.manufacturers,
     sortInputs,
-    ...buildFilterInput(opts),
-    ...(userId !== undefined && { userId }),
-    ...(companyId !== undefined && { companyId }),
-  };
+    filters: buildFilterInput(opts),
+    userId,
+    companyId,
+  }) as CategoryProductSearchInput;
 
   // Cache-key keying note: variable order locked. See `fetchProduct`.
   const run = (input: CategoryProductSearchInput) =>
@@ -1065,7 +1115,11 @@ export async function fetchSearch(
       },
       // Search isn't tagged per-term — long-tail terms would explode the tag
       // namespace. Long-tail entries age out via the revalidate window.
-      cacheOptions(infra, [TAG_CATALOG, tagFor('search')])
+      // Brand listings get their own class tag, kept class-level like Vue/Nuxt.
+      cacheOptions(
+        infra,
+        [TAG_CATALOG, opts.manufacturers?.length ? tagFor('brand') : tagFor('search')]
+      )
     );
 
   try {
@@ -1110,7 +1164,8 @@ export async function fetchCluster(
   const lang = language ?? infra.language;
   const clusterTags = [TAG_CATALOG, tagFor('cluster'), tagFor('cluster', clusterId)];
   const priceInput = buildPriceInput(infra);
-  const userId = await listingUserId(infra);
+  // No guest id here, see `fetchProduct`.
+  const userId = resolveUserId(infra.user);
   const companyId = resolveCompanyId(infra);
   try {
     // Step 1 — config drives the attribute name list.
@@ -1229,6 +1284,7 @@ export async function fetchMenu(
   language?: string,
   depth: number = MENU_DEPTH_DEFAULT
 ): Promise<MenuCategory[]> {
+  if (catalogHidden(infra.portalMode, infra.user)) return [];
   const lang = language ?? infra.language;
   // Cache-key keying note: variable order locked (categoryId, language). See
   // the note on `fetchProduct`.

@@ -14,16 +14,20 @@ import { GA4_ENABLED, GA4_MEASUREMENT_ID, GTM_CONTAINER_ID, GTM_MODE } from '@/l
  * not that — the subscriber creates `window.dataLayer` itself, so events fired
  * before Google's script lands queue in the array rather than dropping.
  *
- * Both ids need allowlisting in the CSP (`proxy.ts`), or the browser blocks the
- * script and nothing is collected. That is wired to the same flag.
+ * Each script carries the response's CSP nonce (`nonce`, from the layout), or the
+ * browser blocks it; 'strict-dynamic' then trusts what they load. The host is
+ * still allowlisted in `proxy.ts` for browsers without nonce support.
+ *
+ * The GTM loader is Google's nonce-aware snippet: it copies the page nonce onto
+ * gtm.js, and GTM passes it on to the scripts it adds for Custom HTML tags.
  */
-export default function GoogleTags() {
+export default function GoogleTags({ nonce }: { nonce?: string }) {
   if (!GA4_ENABLED) return null;
 
   if (GTM_MODE) {
     return (
-      <Script id="google-tag-manager" strategy="afterInteractive">
-        {`(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src='https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);})(window,document,'script','dataLayer','${GTM_CONTAINER_ID}');`}
+      <Script id="google-tag-manager" strategy="afterInteractive" nonce={nonce}>
+        {`(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src='https://www.googletagmanager.com/gtm.js?id='+i+dl;var n=d.querySelector('[nonce]');n&&j.setAttribute('nonce',n.nonce||n.getAttribute('nonce'));f.parentNode.insertBefore(j,f);})(window,document,'script','dataLayer','${GTM_CONTAINER_ID}');`}
       </Script>
     );
   }
@@ -33,9 +37,10 @@ export default function GoogleTags() {
       <Script
         id="gtag-src"
         strategy="afterInteractive"
+        nonce={nonce}
         src={`https://www.googletagmanager.com/gtag/js?id=${GA4_MEASUREMENT_ID}`}
       />
-      <Script id="gtag-init" strategy="afterInteractive">
+      <Script id="gtag-init" strategy="afterInteractive" nonce={nonce}>
         {/* `send_page_view: false` because we emit `page_view` ourselves from the
             route islands. Leaving it on double-counts the first page of every
             session, and the automatic one would miss client-side navigations

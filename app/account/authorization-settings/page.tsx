@@ -13,6 +13,7 @@ import { track } from '@/lib/tracking';
 export default function AuthorizationSettingsPage() {
     const { state, isAuthManagerForCompany } = useAuth();
     const { selectedCompany } = useCompany();
+    const { language } = useLanguage();
     const purchaseAuthorizationConfiguratorLabels = useTranslations('PurchaseAuthorizationConfigurator');
     const t = useTranslations('Account');
 
@@ -45,9 +46,35 @@ export default function AuthorizationSettingsPage() {
                 afterPurchaseAuthorizationDelete={(deleted) => {
                     if (deleted) trackPac('deleted', null);
                 }}
+                onContactLoginCreate={(contact) => contactLogin('POST', companyId, contact, language)}
+                onContactLoginDelete={(contact) => contactLogin('DELETE', companyId, contact, language)}
             />
         </div>
     );
+}
+
+/**
+ * Create (POST) or remove (DELETE) a contact's login. The server checks that the viewer manages
+ * the company before it uses the elevated key: app/api/account/contact-login.
+ */
+async function contactLogin(
+    method: 'POST' | 'DELETE',
+    companyId: number,
+    contact: Contact,
+    language: string
+): Promise<{ mailSent?: boolean }> {
+    const send = () =>
+        fetch('/api/account/contact-login', {
+            method,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ companyId, contactId: contact.contactId, language }),
+        });
+    let res = await send();
+    // An access token that expired while the page sat open: refresh once, as the /api/graphql proxy does.
+    if (res.status === 401 && (await fetch('/api/auth/refresh', { method: 'POST' })).ok) res = await send();
+    if (!res.ok) throw new Error(`contact login ${res.status}`);
+    // { mailSent: false } tells the configurator the set-password mail didn't go out.
+    return res.json();
 }
 
 /**

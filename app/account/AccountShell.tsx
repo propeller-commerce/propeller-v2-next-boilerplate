@@ -7,6 +7,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useCompany } from '@/context/CompanyContext';
 import { useRouter, usePathname } from 'next/navigation';
 import { localizeHref } from '@/data/config';
+import { loginHref } from '@/lib/loginReturn';
 import { useLanguage } from '@/context/LanguageContext';
 import { useEffect } from 'react';
 import { Card } from '@/components/ui/Card';
@@ -36,7 +37,7 @@ export default function AccountShell({
     const authed = !state.isLoading && state.isAuthenticated;
     useEffect(() => {
         if (!state.isLoading && !state.isAuthenticated) {
-            window.location.replace(localizeHref('/login', language));
+            window.location.replace(loginHref(language));
         }
     }, [state.isLoading, state.isAuthenticated, language]);
 

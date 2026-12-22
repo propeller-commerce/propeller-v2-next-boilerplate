@@ -18,11 +18,10 @@ const expired = (opts: { keepPunchoutPending?: boolean } = {}) => {
   return [...set.keys()].sort();
 };
 
-test('logout expires the session, the last order, the registration and every punchout cookie', () => {
+test('logout expires the session, the last order and every punchout cookie', () => {
   assert.deepEqual(expired(), [
     'access_token',
     'propeller_last_order',
-    'propeller_registration',
     'punchout',
     'punchout_active',
     'punchout_pending',
@@ -34,7 +33,6 @@ test("the magic-login page's logout before its exchange keeps only the pending p
   assert.deepEqual(expired({ keepPunchoutPending: true }), [
     'access_token',
     'propeller_last_order',
-    'propeller_registration',
     'punchout',
     'punchout_active',
     'refresh_token',

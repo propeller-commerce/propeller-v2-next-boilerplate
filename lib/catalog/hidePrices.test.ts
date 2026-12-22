@@ -116,7 +116,7 @@ test('every price-like number field in the SDK types is cleared or explicitly al
   const { readdirSync, readFileSync } = await import('node:fs');
   const dir = 'node_modules/@propeller-commerce/propeller-sdk-v2/dist/cjs/type/';
   // Counts, percentages of tax, ids: not amounts.
-  const allowed = new Set(['countTotal', 'taxPercentage', 'taxPercentageDecimal', 'totalBatches', 'totalCategories', 'totalClusters', 'totalCount', 'totalDocs', 'totalDocuments', 'totalHours', 'totalProcessed', 'totalProducts', 'totalQuantity']);
+  const allowed = new Set(['countTotal', 'priceDecimals', 'taxPercentage', 'taxPercentageDecimal', 'totalAllocatedQuantity', 'totalBatches', 'totalCategories', 'totalClusters', 'totalCount', 'totalDocs', 'totalDocuments', 'totalEconomicQuantity', 'totalExpectedQuantity', 'totalFreeQuantity', 'totalHours', 'totalMatching', 'totalProcessed', 'totalProducts', 'totalQuantity']);
   const missing = new Set<string>();
   for (const file of readdirSync(dir).filter((f) => f.endsWith('.d.ts') && !f.includes('Input'))) {
     for (const m of readFileSync(dir + file, 'utf8').matchAll(/^\s+([a-zA-Z]*(?:[Pp]rice|[Cc]ost|[Mm]argin|[Dd]iscount|[Tt]ax|[Tt]otal|[Aa]mount|[Ss]um|[Gg]ross|[Nn]et)[a-zA-Z]*)\??: number;/gm)) {

@@ -1,6 +1,7 @@
 'use client';
 import { track } from '@/lib/tracking';
 
+import { useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Header from '@/components/layout/Header';
 import Footer from '@/components/layout/Footer';
@@ -10,7 +11,7 @@ import { useLanguage } from '@/context/LanguageContext';
 import { useCart } from '@/context/CartContext';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
-import { RegisterForm } from '@propeller-commerce/propeller-v2-react-ui';
+import { RegisterForm, type RegisterSubmitRequest } from '@propeller-commerce/propeller-v2-react-ui';
 import { services } from '@/lib/api';
 import { useTranslations } from '@/lib/i18n/client';
 import { Cart, Company, Contact, Customer } from '@propeller-commerce/propeller-sdk-v2';
@@ -20,6 +21,7 @@ import { fetchActiveCart } from '@propeller-commerce/propeller-v2-react-ui';
 import { mergeAnonymousCart } from '@propeller-commerce/propeller-v2-react-ui';
 import { initCart } from '@propeller-commerce/propeller-v2-react-ui';
 import { getCountries } from '@/data/countries';
+import { registerOnServer } from '@/lib/auth/registerOnServer';
 
 export default function RegisterPage() {
   const { state, updateUser } = useAuth();
@@ -34,6 +36,8 @@ export default function RegisterPage() {
   const registerFormLabels = useTranslations('RegisterForm');
   const t = useTranslations('AuthPages');
   const router = useRouter();
+  // The account type, also when the new account is not signed in (no user comes back).
+  const submittedType = useRef<RegisterSubmitRequest['userType']>('Customer');
 
   return (
     <div className="min-h-screen flex flex-col bg-muted/30">
@@ -79,19 +83,25 @@ export default function RegisterPage() {
                      shop reads. This used to be six English literals inline, so
                      a fully Dutch form offered "Netherlands" under "Land". */
                   countries={countryOptions}
-                  afterRegistration={async (user, accessToken, refreshToken, expiresAt, anonymousCart) => {
+                  preferredLanguage={language}
+                  // Registers in /api/register: no registration call from the browser, no token in JS.
+                  onRegisterSubmit={(request) => {
+                    submittedType.current = request.userType;
+                    return registerOnServer(request, localizeHref('/account', language));
+                  }}
+                  afterRegistration={async (user, _accessToken, _refreshToken, _expiresAt, anonymousCart) => {
                     // Two events, deliberately: B2B registration is often a
                     // REQUEST pending approval, so an account that never goes
                     // live must not be reported as a conversion. `sign_up` is
                     // emitted only on the automatic-login path, where the
                     // account demonstrably exists and works.
-                    const accountType = user && 'company' in user ? 'contact' : 'customer';
+                    const accountType = submittedType.current === 'Contact' ? 'contact' : 'customer';
                     track(
                       'registration_submitted',
-                      { account_type: accountType, requires_approval: !accessToken },
+                      { account_type: accountType, requires_approval: !user },
                       `registration_submitted:${accountType}:${Math.floor(Date.now() / 5000)}`
                     );
-                    if (accessToken) {
+                    if (user) {
                       track(
                         'sign_up',
                         { method: 'password', account_type: accountType },
@@ -99,10 +109,9 @@ export default function RegisterPage() {
                       );
                     }
 
-                    // No token means the form was used with `automaticLogin: false`.
-                    // The user exists server-side but isn't signed in here — send
-                    // them to the login page.
-                    if (!accessToken) {
+                    // No user: registered but not signed in (no auto-login, or the
+                    // account awaits approval). Send them to the login page.
+                    if (!user) {
                       router.push(localizeHref('/login', language));
                       return;
                     }
@@ -119,14 +128,7 @@ export default function RegisterPage() {
                       setSelectedCompany(company as Company);
                     }
 
-                    // Persist the token in the httpOnly cookie (server-side),
-                    // not localStorage. Survives reloads via the proxy.
-                    await fetch('/api/auth/session', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({ accessToken, refreshToken }),
-                    });
-
+                    // /api/register already set the httpOnly session cookies.
                     if (typeof window !== 'undefined') {
                       window.dispatchEvent(new CustomEvent('userLoggedIn'));
                     }

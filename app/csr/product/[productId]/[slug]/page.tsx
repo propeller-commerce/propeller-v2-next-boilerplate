@@ -48,6 +48,8 @@ import {
   ProductSlider,
   ProductBundles,
   AddToFavorite,
+  RecentlyViewed,
+  recordRecentlyViewed,
 } from '@propeller-commerce/propeller-v2-react-ui';
 import { usePrice } from '@/context/PriceContext';
 import { useTranslations } from '@/lib/i18n/client';
@@ -76,11 +78,20 @@ export default function ProductPage() {
   const productCardLabels = useTranslations('ProductCard');
   const clusterCardLabels = useTranslations('ClusterCard');
   const productPriceLabels = useTranslations('ProductPrice');
+  const recentlyViewedLabels = useTranslations('RecentlyViewed');
   const images: string[] = product?.media?.images?.items
     ?.map(image => image.imageVariants?.[0]?.url)
     .filter((url): url is string => !!url) ?? [];
 
   const price = product?.price as ProductPriceSDK;
+
+  // Record once the product has loaded (an id that doesn't resolve stays out), and
+  // once per id: ProductInfo reloads it on every user change, logout included,
+  // which must not put it back into the history logout just cleared.
+  const loadedProductId = product?.productId;
+  useEffect(() => {
+    recordRecentlyViewed('product', loadedProductId);
+  }, [loadedProductId]);
 
   // Update URL slug when language or product changes — use history.replaceState
   // to avoid a Next.js re-render cascade that would trigger a second API fetch.
@@ -222,6 +233,27 @@ export default function ProductPage() {
             onProductClick={(p) => router.push(config.urls.getProductUrl(p, language))}
             onClusterClick={(c) => router.push(config.urls.getClusterUrl(c, language))}
             labels={productSliderLabels}
+            productCardLabels={productCardLabels}
+            clusterCardLabels={clusterCardLabels}
+            addToCartLabels={addToCartLabels}
+            stockLabels={itemStockLabels}
+            priceLabels={productPriceLabels}
+          />
+          <RecentlyViewed
+            productId={productId}
+            taxZone="NL"
+            showAvailability={false}
+            showStock={true}
+            cartId={cart?.cartId}
+            createCart={true}
+            onCartCreated={(newCart) => saveCart(newCart)}
+            afterAddToCart={(updatedCart) => saveCart(updatedCart)}
+            showModal={true}
+            onProceedToCheckout={() => router.push(localizeHref('/checkout', language))}
+            onRequestQuoteClick={() => router.push(localizeHref('/checkout?mode=quote', language))}
+            onProductClick={(p) => router.push(config.urls.getProductUrl(p, language))}
+            onClusterClick={(c) => router.push(config.urls.getClusterUrl(c, language))}
+            labels={recentlyViewedLabels}
             productCardLabels={productCardLabels}
             clusterCardLabels={clusterCardLabels}
             addToCartLabels={addToCartLabels}

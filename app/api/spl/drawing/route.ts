@@ -12,6 +12,7 @@ import { assembleDrawing } from '@propeller-commerce/propeller-v2-spl/server';
 import { getServerInfra } from '@/lib/server';
 import { isSplEnabled, getSplClient, buildSplProductResolver } from '@/lib/spl';
 import { withoutCostPrices } from '@/lib/catalog/hidePrices';
+import { catalogHidden } from '@/lib/catalog/priceVisibility';
 
 export const dynamic = 'force-dynamic';
 
@@ -25,6 +26,9 @@ export async function GET(request: Request) {
   }
   try {
     const infra = await getServerInfra();
+    if (catalogHidden(infra.portalMode, infra.user)) {
+      return NextResponse.json({ error: 'Sign in to see the catalog' }, { status: 401 });
+    }
     // Cards are named in the language the products were resolved in.
     const result = await assembleDrawing(getSplClient(), id, buildSplProductResolver(infra), {
       language: infra.language,

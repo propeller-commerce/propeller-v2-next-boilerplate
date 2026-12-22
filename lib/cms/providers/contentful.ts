@@ -1,4 +1,5 @@
 import { documentToHtmlString } from '@contentful/rich-text-html-renderer';
+import { config } from '@/data/config';
 import { sanitizeRichText } from '../sanitize';
 import type { CmsProvider, CmsPageOptions } from '../core';
 import type {
@@ -279,7 +280,7 @@ function normalizePage(raw: any): CmsPage {
 }
 
 function normalizeGlobal(raw: any): CmsGlobal {
-  const langString = raw.availableLanguages || 'EN,NL';
+  const langString = raw.availableLanguages || config.languages.join(',');
   return {
     siteName: raw.siteName || '',
     siteDescription: raw.siteDescription || '',
@@ -291,7 +292,7 @@ function normalizeGlobal(raw: any): CmsGlobal {
     topBarPhone: raw.topBarPhone || null,
     topBarAnnouncement: raw.topBarAnnouncement || null,
     topBarAnnouncementEnabled: raw.topBarAnnouncementEnabled ?? false,
-    showVatToggle: raw.showVatToggle ?? true,
+    showVatToggle: raw.showVatToggle ?? config.includeVAT,
     showLanguageSwitcher: raw.showLanguageSwitcher ?? true,
     availableLanguages: String(langString).split(',').map((l: string) => l.trim()).filter(Boolean),
     showSearch: raw.showSearch ?? true,

@@ -9,8 +9,13 @@ import {
   imageVariantFiltersMedium,
   imageVariantFiltersLarge,
 } from './defaults';
+import { LOCALES } from '@/locales/_locales';
 
 const DEFAULT_LANG = (process.env.NEXT_PUBLIC_DEFAULT_LANGUAGE || 'NL').toUpperCase();
+// A first path segment is a language only when it is one of this shop's other locales (what
+// proxy.ts routes by): '/en/…' is English, '/hr' or '/ai' is a page slug.
+const isLocalePrefix = (code: string): boolean =>
+  code.toUpperCase() !== DEFAULT_LANG && (LOCALES as readonly string[]).includes(code);
 // Env override ONLY. When unset (the intended default) the catalog root comes
 // from the channel — `lib/server.ts` `resolveBaseCategoryId()` server-side, and
 // `useBaseCategoryId()` on the client, which the root layout seeds from it.
@@ -27,6 +32,19 @@ const BASE_CATEGORY_ID: number | undefined = (() => {
 // Default 1 is the common tenant channel; set NEXT_PUBLIC_CHANNEL_ID per
 // environment when it differs (e.g. this app's staging target sets it to 621).
 const CHANNEL_ID = parseInt(process.env.NEXT_PUBLIC_CHANNEL_ID || '1', 10);
+// ISO 4217 code (the scaffolder writes NEXT_PUBLIC_CURRENCY_CODE); the display
+// symbol follows from it: 'USD' → '$', 'EUR' → '€'.
+// Anything but three letters falls back to EUR: Intl throws on it, at the load of a
+// module every page imports.
+const RAW_CURRENCY = (process.env.NEXT_PUBLIC_CURRENCY_CODE ?? '').trim().toUpperCase();
+const CURRENCY_CODE = /^[A-Z]{3}$/.test(RAW_CURRENCY) ? RAW_CURRENCY : 'EUR';
+const CURRENCY_SYMBOL =
+  new Intl.NumberFormat('en', { style: 'currency', currency: CURRENCY_CODE, currencyDisplay: 'narrowSymbol' })
+    .formatToParts(0)
+    .find((p) => p.type === 'currency')?.value ?? CURRENCY_CODE;
+// The shop's languages: the locale folders it ships (`locales/_locales.ts`,
+// generated from them), the same list proxy.ts routes by.
+const LANGUAGES: string[] = LOCALES.map((l) => l.toUpperCase());
 /**
  * Returns the URL prefix for a given language.
  * Default language (NL) gets no prefix; others get '/en', '/de', etc.
@@ -58,12 +76,18 @@ export function localizeHref(path: string, language?: string): string {
  * '/category/5/shoes'    → '/category/5/shoes'
  */
 export function stripLanguagePrefix(pathname: string): string {
-  const match = pathname.match(/^\/([a-z]{2})(\/|$)/);
-  if (match && match[1].toUpperCase() !== DEFAULT_LANG) {
+  const match = pathname.match(/^\/([a-z]{2})([/?#]|$)/);
+  if (match && isLocalePrefix(match[1])) {
     const rest = pathname.slice(3); // remove '/xx'
-    return rest || '/';
+    // '/en?x=1' → '/?x=1'
+    return rest.startsWith('/') ? rest : '/' + rest;
   }
   return pathname;
+}
+
+/** One of this shop's languages? A contact's profile or an old cookie may name another. */
+export function isShopLanguage(language: string | undefined | null): language is string {
+  return !!language && LANGUAGES.includes(language.toUpperCase());
 }
 
 /**
@@ -72,7 +96,7 @@ export function stripLanguagePrefix(pathname: string): string {
  */
 export function detectLanguageFromPath(pathname: string): string {
   const match = pathname.match(/^\/([a-z]{2})(\/|$)/);
-  if (match && match[1].toUpperCase() !== DEFAULT_LANG) {
+  if (match && isLocalePrefix(match[1])) {
     return match[1].toUpperCase();
   }
   return DEFAULT_LANG;
@@ -155,15 +179,21 @@ export const config = {
   // lib/server.ts `getChannelDefaults` → `channel(channelId).anonymousUserId`),
   // not hardcoded here.
   language: DEFAULT_LANG,
-  currency: '€',
+  /** The shop's languages (uppercase). A CMS may narrow this per site, never widen it. */
+  languages: LANGUAGES,
+  currency: CURRENCY_SYMBOL,
   /** ISO 4217 currency code — used by JSON-LD / schema.org payloads (`priceCurrency`).
    *  Distinct from `currency` above, which is the display symbol shown to humans. */
-  currencyCode: 'EUR',
+  currencyCode: CURRENCY_CODE,
   imageSearchFilters: imageSearchFilters,
   imageSearchFiltersGrid: imageSearchFiltersGrid,
   imageVariantFiltersSmall: imageVariantFiltersSmall,
   imageVariantFiltersMedium: imageVariantFiltersMedium,
   imageVariantFiltersLarge: imageVariantFiltersLarge,
+  // Propeller tax zone for price calculation: a country code the tenant has tax rules for.
+  // ponytail: fixed NL. The package components default their own taxZone prop to NL, so an
+  // env knob here would price SSR and client differently; make it configurable once the
+  // provider carries taxZone.
   taxZone: 'NL',
   portal: {
     mode: readPortalMode(),
@@ -222,7 +252,7 @@ export const config = {
    */
   punchout: {
     /** ISO currency code emitted in OCI CURRENCY / cXML <Money currency>. */
-    currency: 'EUR',
+    currency: CURRENCY_CODE,
     /** Cart-transfer form target: '_self' | '_top' | '_parent' (frame it? use _top). */
     transferTarget: '_self' as '_self' | '_top' | '_parent',
     // ponytail: fresh-cart-on-entry not enforced yet — transfer works on any
@@ -232,7 +262,9 @@ export const config = {
     ociMapping: {} as Record<string, unknown>,
     cxmlMapping: {} as Record<string, unknown>,
   },
-  includeVAT: true,
+  // Price display when the visitor has no `price_include_tax` cookie (SSR, first
+  // visit). Gross unless NEXT_PUBLIC_PRICES_INCLUDE_TAX=false (net, typical B2B).
+  includeVAT: process.env.NEXT_PUBLIC_PRICES_INCLUDE_TAX !== 'false',
   enableRegistration: true,
   enableGuestCheckout: false,
   urls: {
@@ -266,6 +298,11 @@ export const config = {
       const slug = (language && category?.slugs?.find((s: LocalizedString) => s.language === language)?.value)
         || category?.slugs?.[0]?.value || '';
       return buildEntityUrl('category', category?.categoryId, slug, URL_PATTERN, language);
+    },
+
+    /** Brand page URL for a manufacturer name: `/brand/<encodeURIComponent(name)>`. */
+    getBrandUrl(manufacturer: string, language?: string): string {
+      return localizeHref(`/brand/${encodeURIComponent(manufacturer)}`, language);
     },
   },
 };

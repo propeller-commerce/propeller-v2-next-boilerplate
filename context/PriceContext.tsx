@@ -1,6 +1,7 @@
 'use client';
 
 import React, { createContext, useContext, useCallback, useSyncExternalStore, ReactNode } from 'react';
+import { config } from '@/data/config';
 
 /**
  * VAT-inclusive pricing preference.
@@ -26,10 +27,11 @@ interface PriceContextType {
 
 const PriceContext = createContext<PriceContextType | undefined>(undefined);
 
+// No cookie = the shop default, the value the root layout seeds on the server.
 function readCookie(): boolean {
-  if (typeof document === 'undefined') return true;
+  if (typeof document === 'undefined') return config.includeVAT;
   const match = document.cookie.match(/(?:^|;\s*)price_include_tax=([^;]+)/);
-  if (!match) return true;
+  if (!match) return config.includeVAT;
   return match[1] === '1';
 }
 
@@ -57,7 +59,7 @@ export interface PriceProviderProps {
   children: ReactNode;
 }
 
-export const PriceProvider: React.FC<PriceProviderProps> = ({ initialIncludeTax = true, children }) => {
+export const PriceProvider: React.FC<PriceProviderProps> = ({ initialIncludeTax = config.includeVAT, children }) => {
   // `useSyncExternalStore`'s server snapshot is the SSR value. The client
   // snapshot reads the live cookie (in case it changed between the server
   // render and hydration, e.g. via another tab).

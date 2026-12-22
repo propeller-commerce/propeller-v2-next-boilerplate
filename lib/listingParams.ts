@@ -85,9 +85,17 @@ export type RawSearchParams =
   | undefined;
 
 /**
+ * Largest quantity a URL can ask for. The API's stock filter is a GraphQL
+ * Int, so a bigger N failed the whole query; the cap also bounds the
+ * anonymous cache keys. Same value as core-ui's `MAX_STOCK_THRESHOLD`.
+ */
+export const MAX_STOCK_THRESHOLD = 99999;
+
+/**
  * Parse the `availability` query param: bare `in-stock` or `in-stock:N`.
  * Anything else (missing, unrecognised, garbage/sub-1 `N`) falls back to
- * `'all'` / the minimum threshold rather than manufacturing bad state.
+ * `'all'` / the minimum threshold rather than manufacturing bad state;
+ * N above `MAX_STOCK_THRESHOLD` is clamped to it.
  */
 export function parseAvailability(
   raw: string | string[] | undefined
@@ -98,7 +106,7 @@ export function parseAvailability(
   if (selection !== 'in-stock') return { availability: 'all', minStock: MIN_STOCK_THRESHOLD };
   const parsedQty = qty !== undefined ? parseInt(qty, 10) : NaN;
   const minStock = Number.isFinite(parsedQty) && parsedQty >= MIN_STOCK_THRESHOLD
-    ? parsedQty
+    ? Math.min(parsedQty, MAX_STOCK_THRESHOLD)
     : MIN_STOCK_THRESHOLD;
   return { availability: 'in-stock', minStock };
 }
@@ -116,6 +124,12 @@ export function serializeAvailability(
   return minStock > MIN_STOCK_THRESHOLD ? `in-stock:${minStock}` : 'in-stock';
 }
 
+/** A price bound from the URL; empty or non-numeric (`?minPrice=abc`) is no bound. */
+function parsePrice(raw: string | undefined): number | undefined {
+  const n = raw ? parseFloat(raw) : NaN;
+  return Number.isFinite(n) ? n : undefined;
+}
+
 /** Normalise the various `searchParams` shapes into a flat string map. */
 function toEntries(raw: RawSearchParams): Array<[string, string]> {
   if (!raw) return [];
@@ -128,6 +142,32 @@ function toEntries(raw: RawSearchParams): Array<[string, string]> {
     out.push([key, Array.isArray(value) ? (value[0] ?? '') : value]);
   }
   return out;
+}
+
+/** An attribute filter's values: a JSON string array under a key that is not reserved or tracking (utm_*, gclid). */
+function filterValues(key: string, value: string): string[] | undefined {
+  if ((RESERVED_KEYS as readonly string[]).includes(key) || isTrackingKey(key)) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed)) return undefined;
+  return parsed.map(String).filter((v) => v.length > 0);
+}
+
+/** The query to keep on a language switch: attribute values are per language, so filters and the page go. */
+export function queryForLanguageSwitch(search: string): string {
+  const params = new URLSearchParams(search);
+  const filterKeys = Array.from(params.entries())
+    .filter(([key, value]) => filterValues(key, value) !== undefined)
+    .map(([key]) => key);
+  if (filterKeys.length === 0) return search;
+  for (const key of filterKeys) params.delete(key);
+  params.delete('page');
+  const query = params.toString();
+  return query ? `?${query}` : '';
 }
 
 /**
@@ -153,30 +193,10 @@ export function parseListingParams(
 
   const filters: Record<string, string[]> = {};
   for (const [key, value] of entries) {
-    if ((RESERVED_KEYS as readonly string[]).includes(key)) continue;
-    // Ignore marketing/tracking params (gclid, utm_*, fbclid, …). Without this
-    // an ad/email/social click filtered on a bogus attribute → zero products.
-    if (isTrackingKey(key)) continue;
-    // A real facet param's value is ALWAYS a JSON-stringified string array —
-    // that is how the app encodes filters (see CategoryIsland/SearchIsland:
-    // `searchParams.set(key, JSON.stringify(values))`). Anything that doesn't
-    // parse to an array wasn't produced by this app (a stray/unknown param), so
-    // drop it rather than manufacture a filter that matches nothing. This is the
-    // core fix: the old `catch { filters[key] = [value] }` turned every unknown
-    // scalar param into an empty-listing filter.
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(value);
-    } catch {
-      continue;
-    }
-    if (!Array.isArray(parsed)) continue;
-    const values = parsed.map(String).filter((v) => v.length > 0);
-    if (values.length > 0) filters[key] = values;
+    const values = filterValues(key, value);
+    if (values?.length) filters[key] = values;
   }
 
-  const minPriceRaw = get('minPrice');
-  const maxPriceRaw = get('maxPrice');
   const { availability, minStock } = parseAvailability(get('availability'));
 
   return {
@@ -184,8 +204,8 @@ export function parseListingParams(
     offset: parseInt(get('offset') || '12', 10) || 12,
     sortField: (get('sortField') as ProductSortField) || defaultSortField,
     sortOrder: (get('sortOrder') as SortOrder) || defaultSortOrder,
-    minPrice: minPriceRaw ? parseFloat(minPriceRaw) : undefined,
-    maxPrice: maxPriceRaw ? parseFloat(maxPriceRaw) : undefined,
+    minPrice: parsePrice(get('minPrice')),
+    maxPrice: parsePrice(get('maxPrice')),
     filters,
     availability,
     minStock,

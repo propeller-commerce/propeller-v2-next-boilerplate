@@ -15,13 +15,14 @@ import { PriceProvider } from "@/context/PriceContext";
 import { LanguageProvider } from "@/context/LanguageContext";
 import { BaseCategoryProvider } from "@/context/BaseCategoryContext";
 import { resolveAnonymousUserId, resolveBaseCategoryId, resolveRequestLanguage } from "@/lib/server";
+import { config } from "@/data/config";
 import { TranslationsProvider } from "@/lib/i18n/client";
 import { getTranslations } from "@/lib/i18n/server";
 import PropellerHostBridge from "@/components/layout/PropellerHostBridge";
 import GoogleTags from '@/components/tracking/GoogleTags';
 import ScrollReset from "@/components/layout/ScrollReset";
 import { Toaster } from "react-hot-toast";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { getGlobal } from "@/lib/cms";
 import { CmsAdapterProvider } from "@propeller-commerce/propeller-v2-cms-react";
 import { PREPR_ENABLED } from "@/lib/preprEvent";
@@ -81,11 +82,15 @@ export default async function RootLayout({
   ]);
   // Seed the price preference from the cookie so SSR and the first client
   // snapshot agree — without this, users see a flash on first paint while
-  // React hydrates and reads the cookie. Default is gross (true) when the
-  // cookie is absent.
+  // React hydrates and reads the cookie. The shop default (`config.includeVAT`)
+  // applies when the cookie is absent.
   const includeTaxCookie = cookieStore.get('price_include_tax')?.value;
   const initialIncludeTax =
-    includeTaxCookie === undefined ? true : includeTaxCookie === '1';
+    includeTaxCookie === undefined ? config.includeVAT : includeTaxCookie === '1';
+  // Seeds isAuthenticated so nothing acts as a guest while the signed-in user loads.
+  const hasSession = !!cookieStore.get('access_token')?.value?.trim();
+  // This response's CSP nonce (proxy.ts): our own inline scripts carry it, or the browser blocks them.
+  const nonce = (await headers()).get('x-nonce') ?? undefined;
 
   return (
     <html lang={initialLanguage.toLowerCase()}>
@@ -93,11 +98,11 @@ export default async function RootLayout({
         className={`${inter.variable} font-sans antialiased`}
       >
         {PREPR_ENABLED && PREPR_TRACKING_TOKEN ? (
-          <Script id="prepr-tracking" strategy="afterInteractive">
+          <Script id="prepr-tracking" strategy="afterInteractive" nonce={nonce}>
             {`!function(e,t,p,r,n,a,s){e[r]||((n=e[r]=function(){n.process?n.process.apply(n,arguments):n.queue.push(arguments)}).queue=[],n.t=+new Date,(a=t.createElement(p)).async=1,a.src="https://cdn.tracking.prepr.io/js/prepr_v2.min.js?t="+864e5*Math.ceil(new Date/864e5),(s=t.getElementsByTagName(p)[0]).parentNode.insertBefore(a,s))}(window,document,"script","prepr"),prepr("init","${PREPR_TRACKING_TOKEN}"),prepr("event","pageload");`}
           </Script>
         ) : null}
-        <GoogleTags />
+        <GoogleTags nonce={nonce} />
         {PREPR_ENABLED ? <PreprPreviewBar /> : null}
         {/* CMS adapter for client islands' optional `useCms()`. nextDemo fetches
             all CMS content server-side (Server Components call getPage/getArticle
@@ -105,7 +110,7 @@ export default async function RootLayout({
             value for server-fetched shops; `useCms()` returns null on the client. */}
         <ScrollReset />
         <CmsAdapterProvider adapter={null}>
-        <AuthProvider>
+        <AuthProvider hasSession={hasSession}>
           <CompanyProvider>
             {PREPR_ENABLED ? <PreprSegmentsSync /> : null}
             <PriceProvider initialIncludeTax={initialIncludeTax}>

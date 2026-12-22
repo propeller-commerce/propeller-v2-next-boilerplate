@@ -7,7 +7,12 @@ import { frameAncestors, strapiPreviewOrigin } from '@/lib/cms/preview';
 import { recaptchaConfig } from '@/lib/recaptcha/verify';
 import { recaptchaCspSources } from '@/lib/recaptcha/csp';
 import { clientIp } from '@/lib/http/clientIp';
-import { proxyPathKind } from '@/lib/http/proxyPaths';
+import { isDocumentRequest, isNavigationRequest, isStaticAsset, proxyPathKind } from '@/lib/http/proxyPaths';
+import { closedPortalRedirect, parsePublicPaths } from '@/lib/http/closedPortal';
+import { looksLikeValidJwt } from '@/lib/jwt';
+import { needsRenewal, sessionRenewer } from '@/lib/auth/renewSession';
+import { setSessionCookies } from '@/lib/auth/sessionCookies';
+import { cspHeaders, cspMode, newNonce, nonceCsp, type CspSources } from '@/lib/http/csp';
 
 const DEFAULT_LANGUAGE = (process.env.NEXT_PUBLIC_DEFAULT_LANGUAGE || 'NL').toUpperCase();
 
@@ -25,6 +30,53 @@ const DEFAULT_LANGUAGE = (process.env.NEXT_PUBLIC_DEFAULT_LANGUAGE || 'NL').toUp
 // `string[]`, not the generated literal union: these are compared against
 // whatever two-letter segment the URL happens to carry.
 const LOCALE_PREFIXES: string[] = LOCALES.filter((c) => c.toUpperCase() !== DEFAULT_LANGUAGE);
+// Same lifetime as the client's own write (LanguageContext): a session cookie here replaced the
+// one-year choice on the next page load, and the language was gone after a browser restart.
+const LANGUAGE_COOKIE = { path: '/', maxAge: 31536000, sameSite: 'lax' } as const;
+
+// Closed shop: only the public pages for a visitor without a session (lib/http/closedPortal.ts).
+const CLOSED_PORTAL = (process.env.NEXT_PUBLIC_PORTAL_MODE || '').trim().toLowerCase() === 'closed';
+const PORTAL_PUBLIC_PATHS = parsePublicPaths(process.env.PORTAL_PUBLIC_PATHS);
+
+/**
+ * An empty, non-RSC answer to a router prefetch or RSC navigation: the router then loads the page as a
+ * document (fetch-server-response: doMpaNavigation), which renews or redirects with full effect; a
+ * prefetch just fails.
+ */
+function reloadAsDocument(): NextResponse {
+  return new NextResponse(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
+}
+
+// Next's draft-mode cookie. Only present means "maybe": a CMS page checks it against the preview id (draftMode()).
+const DRAFT_MODE_COOKIE = '__prerender_bypass';
+
+/**
+ * Redirect to the login page, with the page asked for, unless the path is public or a session (or a
+ * CMS preview) exists. A cookie check only: CMS pages verify the viewer themselves
+ * (requireClosedShopViewer in lib/server.ts) and catalog data is gated on the verified viewer.
+ */
+function closedPortalGate(request: NextRequest, renewed: boolean): NextResponse | null {
+  const { pathname, search } = request.nextUrl;
+  // An expired access token was renewed above (`renewed`); a refresh token that failed to renew is no session.
+  const hasSession =
+    renewed ||
+    looksLikeValidJwt(request.cookies.get('access_token')?.value?.trim()) ||
+    request.cookies.has(DRAFT_MODE_COOKIE);
+  const target = closedPortalRedirect(
+    pathname,
+    search,
+    hasSession,
+    LOCALE_PREFIXES,
+    PORTAL_PUBLIC_PATHS,
+    isNavigationRequest(request),
+  );
+  if (!target) return null;
+  if (target === 'reload') return reloadAsDocument();
+  const url = request.nextUrl.clone();
+  url.pathname = target.pathname;
+  url.search = target.search;
+  return NextResponse.redirect(url);
+}
 
 // Prepr-specific behavior (personalization bridge, tracking-pixel CSP allowlist,
 // preview iframe framing) is gated on Prepr being the active CMS. On any other
@@ -149,39 +201,40 @@ const RECAPTCHA_CSP = recaptchaCspSources(
 );
 const FRAME_ANCESTORS = frameAncestors(IS_PREPR, STRAPI_PREVIEW_ORIGIN);
 
-const CSP_PROD = [
-  "default-src 'self'",
-  "img-src 'self' data: https:",
-  "font-src 'self' data:",
-  "style-src 'self' 'unsafe-inline'",
-  `script-src 'self' 'unsafe-inline'${PREPR_SCRIPT_SRC}${GA_SCRIPT_SRC}${RECAPTCHA_CSP.script}`,
-  "connect-src 'self' https:",
-  // Allow embedded product videos (ProductVideos iframes). Without an explicit
-  // frame-src, iframes fall back to default-src 'self' and YouTube/Vimeo embeds
-  // are blocked. frame-ancestors below is unrelated (controls who may frame us).
-  `frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com${RECAPTCHA_CSP.frame}`,
-  FRAME_ANCESTORS,
-  "base-uri 'self'",
-  "form-action 'self'",
-].join('; ');
+// The page CSP is nonce-based (lib/http/csp.ts); these are its host allowlists.
+const CSP_SOURCES: CspSources = {
+  scriptHosts: `${PREPR_SCRIPT_SRC}${GA_SCRIPT_SRC}${RECAPTCHA_CSP.script}`.split(' ').filter(Boolean),
+  // Embedded product videos (ProductVideos iframes) and the reCAPTCHA challenge.
+  frameHosts: [
+    'https://www.youtube.com',
+    'https://www.youtube-nocookie.com',
+    'https://player.vimeo.com',
+    ...RECAPTCHA_CSP.frame.split(' ').filter(Boolean),
+  ],
+  frameAncestors: FRAME_ANCESTORS,
+  isProd,
+};
+const CSP_MODE = cspMode(process.env.CSP_MODE);
 
-const CSP_DEV = [
-  "default-src 'self'",
-  "img-src 'self' data: https: http:",
-  "font-src 'self' data:",
-  "style-src 'self' 'unsafe-inline'",
-  // Next.js dev (HMR) requires eval + inline.
-  `script-src 'self' 'unsafe-inline' 'unsafe-eval'${PREPR_SCRIPT_SRC}${GA_SCRIPT_SRC}${RECAPTCHA_CSP.script}`,
-  // Allow ws/wss for HMR websocket.
-  "connect-src 'self' ws: wss: https: http:",
-  // Allow embedded product videos (ProductVideos iframes) — see CSP_PROD.
-  `frame-src 'self' https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com${RECAPTCHA_CSP.frame}`,
-  FRAME_ANCESTORS,
-  "base-uri 'self'",
-  "form-action 'self'",
-].join('; ');
+/** This request's nonce and the headers forwarded to the render: Next reads the nonce from them. */
+interface PageCsp {
+  nonce: string;
+  forward(base?: Headers): Headers;
+}
 
-function applySecurityHeaders(response: NextResponse, request?: NextRequest): NextResponse {
+function pageCsp(request: NextRequest): PageCsp {
+  const nonce = newNonce();
+  return {
+    nonce,
+    forward(base = new Headers(request.headers)) {
+      base.set('x-nonce', nonce);
+      base.set('Content-Security-Policy', nonceCsp(nonce, CSP_SOURCES));
+      return base;
+    },
+  };
+}
+
+function applySecurityHeaders(response: NextResponse, csp: PageCsp, request?: NextRequest): NextResponse {
   // Mint the tracking visitor id here because every non-API response returns
   // through this function — adding it per return path would guarantee one gets
   // missed the next time a branch is added.
@@ -192,7 +245,9 @@ function applySecurityHeaders(response: NextResponse, request?: NextRequest): Ne
       sameSite: 'lax',
     });
   }
-  response.headers.set('Content-Security-Policy', isProd ? CSP_PROD : CSP_DEV);
+  for (const [name, value] of Object.entries(cspHeaders(csp.nonce, CSP_MODE, CSP_SOURCES))) {
+    response.headers.set(name, value);
+  }
   // X-Frame-Options is all-or-nothing and can't allow a CMS preview iframe, so
   // then framing is controlled by CSP `frame-ancestors` alone (scoped to self +
   // the CMS origin). Otherwise keep the belt-and-suspenders DENY.
@@ -209,7 +264,34 @@ function applySecurityHeaders(response: NextResponse, request?: NextRequest): Ne
   return response;
 }
 
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest) {
+  const { pathname } = request.nextUrl;
+  // A page, not an API route (/api/graphql renews in-process, with the same renewer) or a
+  // static file: renew an expired access token before the gate and the server render read it.
+  // cookies() in the render sees cookies set on this response, so the page renders for the buyer.
+  const refresh = request.cookies.get('refresh_token')?.value?.trim() ?? '';
+  const renewable =
+    proxyPathKind(pathname) !== 'bypass' &&
+    !isStaticAsset(pathname) &&
+    needsRenewal(request.cookies.get('access_token')?.value, refresh);
+  const navigation = isNavigationRequest(request);
+  const renewer = sessionRenewer();
+  if (renewable && !navigation && !renewer.refused(refresh)) {
+    // A router prefetch or RSC navigation renews nothing: its Set-Cookie could land after a logout and
+    // bring the session back. The document load it turns into renews. A token upstream refused within
+    // the reuse window gets no reload: the request goes on without a session (a closed shop's gate
+    // then reloads it once, to the login page). The cookie is kept: a refusal is not proof enough.
+    return reloadAsDocument();
+  }
+  const renewed = renewable && navigation ? await renewer(refresh) : null;
+  const response = route(request, !!renewed);
+  if (renewed && response instanceof NextResponse) {
+    setSessionCookies(response, renewed.accessToken, renewed.refreshToken, renewed.accessMaxAge);
+  }
+  return response;
+}
+
+function route(request: NextRequest, renewed: boolean): Response {
   const { pathname } = request.nextUrl;
 
   // Basic-auth gate for the tracker dashboard and its API, ahead of the API skip.
@@ -226,7 +308,22 @@ export function proxy(request: NextRequest) {
   // /administratie needs the headers like any other page.)
   const kind = proxyPathKind(pathname);
   if (kind === 'bypass') return NextResponse.next();
-  if (kind === 'file') return applySecurityHeaders(NextResponse.next());
+  // One nonce per response, on everything the render forwards and in the response's CSP.
+  const csp = pageCsp(request);
+  if (kind === 'file') {
+    // A page renders under /product/1/x.js too, so a closed shop gates all but real static files.
+    const gated = CLOSED_PORTAL && !isStaticAsset(pathname) && !isTrackerPath(pathname, LOCALE_PREFIXES);
+    const denied = gated ? closedPortalGate(request, renewed) : null;
+    return denied
+      ? applySecurityHeaders(denied, csp, request)
+      : applySecurityHeaders(NextResponse.next({ request: { headers: csp.forward() } }), csp);
+  }
+
+  // /.well-known/ (no file extension, so a 'page' here) is never a page of the shop.
+  if (CLOSED_PORTAL && !isStaticAsset(pathname) && !isTrackerPath(pathname, LOCALE_PREFIXES)) {
+    const denied = closedPortalGate(request, renewed);
+    if (denied) return applySecurityHeaders(denied, csp, request);
+  }
 
   // ── Non-Prepr path: unchanged from the original (plain locale rewrite). ──
   if (!IS_PREPR) {
@@ -239,20 +336,21 @@ export function proxy(request: NextRequest) {
 
       // The URL's locale wins over the cookie for this request — forwarded as a
       // header because the prefix is stripped before the server render sees it.
-      const localeHeaders = new Headers(request.headers);
+      const localeHeaders = csp.forward();
       localeHeaders.set('x-cms-locale', locale.toUpperCase());
       const response = NextResponse.rewrite(url, { request: { headers: localeHeaders } });
-      response.cookies.set('preferred_language', locale.toUpperCase(), { path: '/' });
-      return applySecurityHeaders(response, request);
+      if (isDocumentRequest(request)) response.cookies.set('preferred_language', locale.toUpperCase(), LANGUAGE_COOKIE);
+      return applySecurityHeaders(response, csp, request);
     }
-    return applySecurityHeaders(NextResponse.next(), request);
+    return applySecurityHeaders(NextResponse.next({ request: { headers: csp.forward() } }), csp, request);
   }
 
   // ── Prepr path: personalization bridge + home-slug rewrite. ──
   // Prepr visitor identity + first-load context, forwarded to the server render.
   // Built once and threaded onto every response path below via
   // `{ request: { headers } }`, then the (possibly new) __prepr_uid persisted.
-  const { headers, uid, isNew } = buildPreprHeaders(request);
+  const { headers: preprHeaders, uid, isNew } = buildPreprHeaders(request);
+  const headers = csp.forward(preprHeaders);
 
   // Check if the URL starts with a non-default locale prefix
   const match = pathname.match(/^\/([a-z]{2})(\/|$)/);
@@ -270,8 +368,8 @@ export function proxy(request: NextRequest) {
     const url = request.nextUrl.clone();
     url.pathname = '/';
     const response = NextResponse.rewrite(url, { request: { headers } });
-    response.cookies.set('preferred_language', DEFAULT_LANGUAGE, { path: '/' });
-    return persistPreprUid(applySecurityHeaders(response, request), uid, isNew);
+    if (isDocumentRequest(request)) response.cookies.set('preferred_language', DEFAULT_LANGUAGE, LANGUAGE_COOKIE);
+    return persistPreprUid(applySecurityHeaders(response, csp, request), uid, isNew);
   }
 
   if (hasLocalePrefix && match) {
@@ -285,16 +383,16 @@ export function proxy(request: NextRequest) {
     // header because the prefix is stripped before the server render sees it.
     headers.set('x-cms-locale', locale.toUpperCase());
     const response = NextResponse.rewrite(url, { request: { headers } });
-    // Set cookie so client-side LanguageContext can pick it up on first load
-    response.cookies.set('preferred_language', locale.toUpperCase(), { path: '/' });
-    return persistPreprUid(applySecurityHeaders(response, request), uid, isNew);
+    // Cookie on document loads only: a late /en prefetch must not undo a language switch
+    if (isDocumentRequest(request)) response.cookies.set('preferred_language', locale.toUpperCase(), LANGUAGE_COOKIE);
+    return persistPreprUid(applySecurityHeaders(response, csp, request), uid, isNew);
   }
 
   // No locale prefix → default locale for THIS request. The cookie is left
   // alone: it carries the user's choice across navigations, and overwriting it
   // here reset every unprefixed page back to the default.
   const response = NextResponse.next({ request: { headers } });
-  return persistPreprUid(applySecurityHeaders(response, request), uid, isNew);
+  return persistPreprUid(applySecurityHeaders(response, csp, request), uid, isNew);
 }
 
 export const config = {

@@ -4,6 +4,10 @@ import type { Contact } from '@propeller-commerce/propeller-sdk-v2';
 import { getPage } from '@/lib/cms';
 import { getUserSegments } from '@/lib/preprSegments';
 import { getServerInfra } from '@/lib/server';
+import { catalogHidden } from '@/lib/catalog/priceVisibility';
+import { isPublicPath, parsePublicPaths } from '@/lib/http/closedPortal';
+
+const PORTAL_PUBLIC_PATHS = parsePublicPaths(process.env.PORTAL_PUBLIC_PATHS);
 
 /**
  * GET /api/cms/page?slug=home&locale=EN — a CMS page for client re-renders
@@ -19,11 +23,14 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
   }
 
-  const infra = await getServerInfra();
+  const [infra, { isEnabled: preview }] = await Promise.all([getServerInfra(), draftMode()]);
+  // A closed shop shows visitors only its public pages; a CMS editor's draft preview re-renders too.
+  if (!preview && catalogHidden(infra.portalMode, infra.user) && !isPublicPath(`/${slug}`, PORTAL_PUBLIC_PATHS)) {
+    return NextResponse.json({ error: 'Sign in to see this page' }, { status: 401 });
+  }
   // The company the contact switched to, else their default company (getUserSegments' fallback).
   const contact = infra.user && 'contactId' in infra.user ? (infra.user as Contact) : null;
   const company = contact?.companies?.items?.find((c) => c.companyId === infra.selectedCompanyId) ?? null;
-  const { isEnabled: preview } = await draftMode();
 
   const page = await getPage(slug, {
     locale: locale ? locale.toUpperCase() : undefined,

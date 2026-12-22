@@ -1,25 +1,36 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { looksLikeValidJwt } from '@/lib/jwt';
+import { tryRefresh, type RefreshResult } from '@/lib/auth/refresh';
 import { clientIp } from '@/lib/http/clientIp';
 import { isSameOrigin } from '@/lib/http/sameOrigin';
 import { config } from '@/data/config';
-import { getVerifiedViewer } from '@/lib/auth/viewer';
+import { fetchLimitViewer, getVerifiedViewer } from '@/lib/auth/viewer';
 import { forVisitor } from '@/lib/catalog/hidePrices';
 import { canSeePrices, pricesRestricted } from '@/lib/catalog/priceVisibility';
-import { createRateLimiter } from '@/lib/form-protection/rateLimit';
 import {
+  CART_LIMIT_QUERY,
+  cartProcessAlone,
   LAST_ORDER_COOKIE,
   LAST_ORDER_MAX_AGE,
+  LIMIT_REFUSALS,
   ORDER_EDITOR_MUTATION_FIELDS,
   CONTACT_REGISTER_FIELD,
   contactRegisterParentId,
   createSpentLog,
   elevatedMutationFlag,
   isKnownElevatedMutation,
+  isSdkCartProcess,
   isOwnQuotation,
   ORDER_OWNER_QUERY,
+  ORDER_REQUEST_MUTATION,
+  heldOrders,
+  holdPlacedOrder,
+  isLimitChecked,
+  recheckPlacedOrder,
+  REFUSED_ORDER_MUTATIONS,
   parseDocument,
   placedOrderId,
+  purchaseLimitCheck,
   quoteAcceptOrderId,
   readSingleField,
   settleReserved,
@@ -31,20 +42,8 @@ import {
 } from '@/lib/graphql/orderEditorRouting';
 import { isOrderRead, mayReadOrder } from '@/lib/graphql/orderReadRouting';
 import { hasPriceFilter, inspectDocument, withoutPriceFilters } from '@/lib/graphql/priceGate';
-import {
-  COMPANY_CREATE_FIELD,
-  CONTACT_FLAG,
-  REGISTRATION_COOKIE,
-  REGISTRATION_MAX_AGE,
-  companyCreateVariables,
-  createdCompanyId,
-  hourlyLimit,
-  mayRegisterContact,
-  registeredContact,
-  registrationStep,
-  signRegistration,
-  verifyRegistration,
-} from '@/lib/graphql/registrationRouting';
+import { refusedToVisitor } from '@/lib/graphql/closedPortal';
+import { proxyRegistrationRefusal } from '@/lib/account/register';
 import {
   PUNCHOUT_PENDING_COOKIE,
   clearPunchoutCookies,
@@ -70,24 +69,26 @@ const isDev = process.env.NODE_ENV !== 'production';
 // Semi-closed / closed portals: prices only for a verified Contact or Customer
 // (lib/catalog/priceVisibility.ts). Open portals skip the whole gate, viewer lookup included.
 const PRICE_GATE = pricesRestricted(config.portal.mode);
+// Closed portals: only sign-in and registration for anyone the API does not know (lib/graphql/closedPortal.ts).
+const CATALOG_GATE = config.portal.mode === 'closed';
 
-// Fields the proxy never forwards: introspection maps the back office, and
-// passwordResetLink returns a reset URL for any account to whoever asks.
-const REFUSED_FIELDS = ['__schema', '__type', 'passwordResetLink'];
+// Fields the proxy never forwards: introspection maps the back office, passwordResetLink returns a
+// reset URL for any account to whoever asks, and the order mutations the shop never sends.
+const REFUSED_FIELDS = ['__schema', '__type', 'passwordResetLink', ...REFUSED_ORDER_MUTATIONS];
 
 // Elevated checkout mutations already run, per order (see createSpentLog).
 const spentElevations = createSpentLog();
 
-// Self-registration companyCreate: each creates a company in Propeller. Per IP, and in total on a
-// limiter of its own so a flood of per-IP keys can't evict the total.
-const registrationLimiter = createRateLimiter();
-const registrationTotalLimiter = createRateLimiter({ maxKeys: 10 });
-const REGISTRATION_PER_IP = hourlyLimit(process.env.REGISTRATION_LIMIT_PER_IP, 5);
-const REGISTRATION_TOTAL = hourlyLimit(process.env.REGISTRATION_LIMIT_TOTAL, 30);
-
 /** A refusal in GraphQL's own error shape, so every client (SDK, tests) can read it. */
 function refuse(message: string, status: number, code = 'FORBIDDEN'): NextResponse {
   return NextResponse.json({ errors: [{ message, extensions: { code } }] }, { status });
+}
+
+/** A session renewal that didn't complete: retryable, and worded so no client reads it as signed out. */
+function renewalUnavailable(): NextResponse {
+  const res = refuse('session renewal unavailable, try again', 503, 'SERVICE_UNAVAILABLE');
+  res.headers.set('Retry-After', '5');
+  return res;
 }
 
 const cookieOptions = (maxAge: number) => ({
@@ -112,15 +113,75 @@ async function readOrderOwner(orderId: number): Promise<unknown> {
   return res.json();
 }
 
+/** CART_LIMIT_QUERY for `cartId` with the storefront key and the viewer's Bearer, never cached. Throws on failure. */
+async function readCartLimit(cartId: string, bearer: string | undefined): Promise<unknown> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', apikey: API_KEY };
+  if (bearer) headers['Authorization'] = `Bearer ${bearer}`;
+  const res = await fetch(GRAPHQL_ENDPOINT, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ query: CART_LIMIT_QUERY, variables: { id: cartId } }),
+    signal: AbortSignal.timeout(10_000),
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(`cart limit lookup ${res.status}`);
+  return res.json();
+}
+
+/** CART_LIMIT_QUERY for `cartId` with the order-editor key, no Bearer: whose cart it is when the request's own read fails. */
+async function readCartAsEditor(cartId: string): Promise<unknown> {
+  if (!ORDER_EDITOR_API_KEY) throw new Error('no order-editor key');
+  const res = await fetch(GRAPHQL_ENDPOINT, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', apikey: ORDER_EDITOR_API_KEY },
+    body: JSON.stringify({ query: CART_LIMIT_QUERY, variables: { id: cartId } }),
+    signal: AbortSignal.timeout(10_000),
+    cache: 'no-store',
+  });
+  if (!res.ok) throw new Error(`cart owner lookup ${res.status}`);
+  return res.json();
+}
+
+/**
+ * A placed order above the purchaser's limit set to REQUEST with the order-editor key
+ * (recheckPlacedOrder), tried twice. Never throws: when both fail the order keeps the status upstream
+ * gave it, and only its hold (last-order cookie flag, heldOrders) keeps it from becoming an order or
+ * being paid, so that is logged as an error to act on.
+ */
+async function setOrderRequest(orderId: number): Promise<void> {
+  let failure = 'unknown';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(GRAPHQL_ENDPOINT, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', apikey: ORDER_EDITOR_API_KEY },
+        body: JSON.stringify({ query: ORDER_REQUEST_MUTATION, variables: { input: { orderId, status: 'REQUEST' } } }),
+        signal: AbortSignal.timeout(10_000),
+        cache: 'no-store',
+      });
+      const json = (await res.json()) as { errors?: unknown[] } | null;
+      if (res.ok && !json?.errors?.length) return;
+      failure = `status ${res.status}${json?.errors?.length ? ', GraphQL errors' : ''}`;
+    } catch (e) {
+      failure = e instanceof Error ? e.message : 'unknown';
+    }
+  }
+  console.error(`❌ PURCHASE LIMIT: order ${orderId} is above the purchaser's limit but could not be set to REQUEST (${failure}). It is held from checkout and payment; review it in the back office.`);
+}
+
 /**
  * Quote acceptance (QuoteActions → orderSetStatus { orderId, status: NEW }): elevated only for the
  * verified viewer who placed that order, while it is still a quotation. Read with the order-editor key.
  */
-async function ownsQuotation(orderId: number, bearer: string | undefined): Promise<boolean> {
+async function ownsQuotation(
+  orderId: number,
+  bearer: string | undefined,
+  readOwner: (orderId: number) => Promise<unknown>,
+): Promise<boolean> {
   const viewer = await getVerifiedViewer(bearer);
   if (!viewer) return false;
   try {
-    return isOwnQuotation(await readOrderOwner(orderId), viewer);
+    return isOwnQuotation(await readOwner(orderId), viewer);
   } catch {
     return false;
   }
@@ -136,10 +197,11 @@ async function viewerElevation(
   bearer: string | undefined,
   orderEditorClient: boolean,
   knownDocument: boolean,
+  readOwner: (orderId: number) => Promise<unknown>,
 ): Promise<boolean> {
   if (!knownDocument) return false;
   const quoteId = quoteAcceptOrderId(single, variables);
-  if (quoteId) return ownsQuotation(quoteId, bearer);
+  if (quoteId) return ownsQuotation(quoteId, bearer, readOwner);
   // contactRegister from authorization settings (X-Client-ID: order-editor): only into a company
   // the viewer manages. Public self-registration omits the header and keeps the storefront key.
   const parentId = orderEditorClient ? contactRegisterParentId(single, variables) : null;
@@ -252,66 +314,6 @@ async function callUpstream(
   });
 }
 
-type RefreshResult = { newAccessToken: string; setCookies: string[] } | null;
-
-// Single-flight refresh. When a page fires several parallel GraphQL queries
-// with an expired access token, each gets a 401 and would independently POST
-// /api/auth/refresh. Because that route ROTATES the refresh_token on every
-// call, if the upstream invalidates the old refresh token on first use only
-// one refresh survives and the rest 401 with a now-dead token — breaking
-// those UI sections despite a valid session. Deduping on the refresh_token
-// value means all concurrent 401s from the same session await one refresh and
-// share its result (new access token + Set-Cookie headers).
-// ponytail: in-memory map, per-instance. Fine for the single-instance
-// boilerplate default; behind N instances each dedupes its own slice, which
-// only reduces the win, never breaks correctness.
-const inflightRefreshes = new Map<string, Promise<RefreshResult>>();
-
-async function doRefresh(request: NextRequest): Promise<RefreshResult> {
-  // Build absolute URL — fetch() in route handlers needs it.
-  const url = new URL('/api/auth/refresh', request.url);
-  const refreshRes = await fetch(url, {
-    method: 'POST',
-    headers: { cookie: request.headers.get('cookie') ?? '' },
-  });
-  if (!refreshRes.ok) return null;
-
-  // The refresh route Set-Cookie's the new access_token + refresh_token. We
-  // can't read the new access_token from there directly (it's httpOnly), but
-  // we CAN forward the Set-Cookie headers verbatim to our caller, AND parse
-  // the access_token out of the Set-Cookie line to use it for our immediate
-  // retry against upstream within this same request.
-  const setCookies = refreshRes.headers.getSetCookie?.() ?? [];
-  const accessCookie = setCookies.find((c) => c.startsWith('access_token='));
-  if (!accessCookie) return null;
-  const match = accessCookie.match(/^access_token=([^;]+)/);
-  const newAccessToken = match?.[1];
-  if (!newAccessToken) return null;
-
-  return { newAccessToken, setCookies };
-}
-
-/**
- * Attempts a refresh by calling our own /api/auth/refresh route, forwarding
- * the incoming request's cookies. Concurrent calls carrying the same
- * refresh_token share a single in-flight refresh (see inflightRefreshes).
- * Returns the new access_token + Set-Cookie headers on success, or null.
- */
-async function tryRefresh(request: NextRequest): Promise<RefreshResult> {
-  const refreshToken = request.cookies.get('refresh_token')?.value;
-  // No refresh token to key on — just run it (nothing to dedupe against).
-  if (!refreshToken) return doRefresh(request);
-
-  const existing = inflightRefreshes.get(refreshToken);
-  if (existing) return existing;
-
-  const promise = doRefresh(request).finally(() => {
-    inflightRefreshes.delete(refreshToken);
-  });
-  inflightRefreshes.set(refreshToken, promise);
-  return promise;
-}
-
 export async function POST(request: NextRequest) {
   try {
     // ── Rate limit (per-IP, anon vs auth) ────────────────────────────────
@@ -394,6 +396,7 @@ export async function POST(request: NextRequest) {
     const knownElevatedDocument = isKnownElevatedMutation(doc);
     const elevatedField = [...ORDER_EDITOR_MUTATION_FIELDS].some((f) => guards.fields.has(f));
     if (elevatedField && !knownElevatedDocument) return refuse('This operation is not allowed', 403);
+    if (!cartProcessAlone(single, guards.fields)) return refuse('This operation is not allowed', 403);
 
     // Auth precedence:
     // 1. httpOnly `access_token` cookie — the source of truth. Token never
@@ -416,7 +419,11 @@ export async function POST(request: NextRequest) {
     // server's own record, which a replayed older cookie can't undo.
     const lastOrderCookie = verifyLastOrderState(request.cookies.get(LAST_ORDER_COOKIE)?.value);
     const lastOrder = lastOrderCookie
-      ? { orderId: lastOrderCookie.orderId, used: lastOrderCookie.used + spentElevations.flags(lastOrderCookie.orderId) }
+      ? {
+          orderId: lastOrderCookie.orderId,
+          // A hold comes from the server's record, whatever the cookie says.
+          used: lastOrderCookie.used + spentElevations.flags(lastOrderCookie.orderId) + heldOrders.flags(lastOrderCookie.orderId),
+        }
       : null;
     const routing: RoutingContext = { single, variables: body.variables, lastOrder };
 
@@ -434,7 +441,14 @@ export async function POST(request: NextRequest) {
     // first upstream attempt. Shares the single-flight tryRefresh, so a page
     // firing N parallel queries with a stale token still does ONE refresh.
     if (cookieToken && !looksLikeValidJwt(cookieToken)) {
-      const refreshed = await tryRefresh(request);
+      let refreshed: RefreshResult;
+      try {
+        refreshed = await tryRefresh(request);
+      } catch {
+        // The refresh didn't complete; the session may be fine. Going on with the expired Bearer
+        // would answer as anonymous and the client would log out: ask it to retry instead.
+        return renewalUnavailable();
+      }
       if (refreshed) {
         refreshSetCookies = refreshed.setCookies;
         initialBearer = refreshed.newAccessToken;
@@ -444,30 +458,22 @@ export async function POST(request: NextRequest) {
       // client-side session-expiry handling (refreshUser) takes over.
     }
 
-    // Self-registration steps the storefront key may not run: the SDK's own companyCreate
-    // (anonymous, rate-limited) and companyAddressCreate for the company this browser just created.
-    // Sent without the Bearer, so only the order-editor key decides (lib/graphql/registrationRouting.ts).
-    const registration = verifyRegistration(request.cookies.get(REGISTRATION_COOKIE)?.value);
-    const regStep = ORDER_EDITOR_API_KEY ? registrationStep(doc, body.variables, { isAnonymous, registration }) : null;
-    // A company is created only by that step, never by another document on the storefront key.
-    if (regStep?.kind !== 'company' && guards.fields.has(COMPANY_CREATE_FIELD)) {
-      return refuse('Forbidden: company registration is not allowed here', 403);
-    }
-    if (regStep?.kind === 'company') {
-      const perIp = registrationLimiter.hit(`registration-company:${ip}`, REGISTRATION_PER_IP);
-      if (!perIp.ok || !registrationTotalLimiter.hit('registration-company', REGISTRATION_TOTAL).ok) {
-        return refuse('Too many registrations, try again later', 429, 'RATE_LIMITED');
-      }
-      body.variables = companyCreateVariables(body.variables);
-    }
+    // From here on a refusal keeps the cookies a proactive refresh just rotated.
+    const deny = (message: string, status: number, code?: string): NextResponse => {
+      const res = refuse(message, status, code);
+      for (const c of refreshSetCookies) res.headers.append('set-cookie', c);
+      return res;
+    };
+
+    // Registration runs in /api/register only (lib/account/register.ts).
+    const registrationRefusal = proxyRegistrationRefusal(guards.fields, isAnonymous);
+    if (registrationRefusal) return deny(registrationRefusal, 403);
 
     // ── Price gate (semi-closed / closed only) ───────────────────────────
     // The viewer lookup for this token runs alongside the upstream call (never rejects).
     let canSeeLookup: Promise<boolean> = !PRICE_GATE
       ? Promise.resolve(true)
-      : regStep
-        ? Promise.resolve(false)
-        : getVerifiedViewer(initialBearer).then(canSeePrices);
+      : getVerifiedViewer(initialBearer).then(canSeePrices);
     // Documents that could reveal prices despite stripping need the answer first: aliases other
     // than the shop's own (hidePrices works on response keys, so an alias renames a price field or
     // hides one under a kept key) and inline price filters/sorts are refused (counting results per
@@ -475,10 +481,14 @@ export async function POST(request: NextRequest) {
     if (PRICE_GATE && (guards.foreignAlias || guards.inlinePriceFilter || hasPriceFilter(body.variables))) {
       if (!(await canSeeLookup)) {
         if (guards.foreignAlias || guards.inlinePriceFilter) {
-          return refuse('Aliases other than the SDK ones, price filters and price sorts are not allowed', 403);
+          return deny('Aliases other than the SDK ones, price filters and price sorts are not allowed', 403);
         }
         body.variables = withoutPriceFilters(body.variables);
       }
+    }
+
+    if (CATALOG_GATE && refusedToVisitor(doc) && !(await canSeeLookup)) {
+      return deny('Sign in to see the catalog', 401, 'UNAUTHENTICATED');
     }
 
     // ── Order reads: the verified owner, or a guest's last order (lib/graphql/orderReadRouting.ts) ──
@@ -491,32 +501,52 @@ export async function POST(request: NextRequest) {
         variables: body.variables,
         lookupOwner: readOrderOwner,
       });
-      if (!allowed) return refuse('Forbidden: this order is not available to you', 403);
+      if (!allowed) return deny('Forbidden: this order is not available to you', 403);
     }
-    // Self-registration's contact step: the SDK's own contactRegister, anonymous, into the company this
-    // browser just created, once. It needs the order-editor key, like the company and address steps.
-    const contactStep =
-      knownElevatedDocument &&
-      mayRegisterContact(contactRegisterParentId(single, body.variables), { isAnonymous, registration });
     // Sent without the Bearer: only the order-editor key and the checks above decide.
-    const sendBearer = !regStep && !orderRead && !contactStep;
+    const sendBearer = !orderRead;
+
+    // One owner read per request, shared by the limit check and the quote-acceptance elevation.
+    const ownerReads = new Map<number, Promise<unknown>>();
+    const readOwnerOnce = (orderId: number): Promise<unknown> => {
+      if (!ownerReads.has(orderId)) ownerReads.set(orderId, readOrderOwner(orderId));
+      return ownerReads.get(orderId)!;
+    };
+
+    // A purchaser above their authorization limit (total incl. VAT) may place a quote request only.
+    // The viewer is asked of upstream for this (no cache); a failed lookup refuses.
+    let limitViewerPending: ReturnType<typeof fetchLimitViewer> | undefined;
+    // The cart the check read: the recheck allows an exempted cart's own total.
+    let checkedCart: unknown = null;
+    const limitViewer = () => (limitViewerPending ??= fetchLimitViewer(initialBearer));
+    const isCheckoutMutation = isLimitChecked(single);
+    const limitCheck = isCheckoutMutation
+      ? await purchaseLimitCheck(single, body.variables, {
+          viewer: limitViewer,
+          lastOrder,
+          readCart: async (cartId) => (checkedCart = await readCartLimit(cartId, initialBearer)),
+          readCartAsEditor,
+          sdkCartProcess: isSdkCartProcess(doc),
+          readOrder: readOwnerOnce,
+        })
+      : 'ok';
+    const limitRefusal = LIMIT_REFUSALS[limitCheck];
+    if (limitRefusal) return deny(limitRefusal, 403);
 
     // ── Order-editor key ─────────────────────────────────────────────────
-    const cookieElevated = !regStep && knownElevatedDocument && shouldUseOrderEditorKey(routing);
+    const cookieElevated = knownElevatedDocument && shouldUseOrderEditorKey(routing);
     const usedOrderKey =
-      !!regStep ||
       orderRead ||
-      contactStep ||
       cookieElevated ||
-      (await viewerElevation(single, body.variables, initialBearer, orderEditorOptIn, knownElevatedDocument));
+      (await viewerElevation(single, body.variables, initialBearer, orderEditorOptIn, knownElevatedDocument, readOwnerOnce));
     // The checkout's order-editor mutations never run with the storefront key: either they are
     // elevated for this browser's own order (or the viewer's own quotation), or refused here.
     if (!usedOrderKey && elevatedField) {
-      return refuse('This operation is not allowed', 403);
+      return deny('This operation is not allowed', 403);
     }
-    // contactRegister runs only elevated: a manager's call or this browser's own self-registration.
+    // contactRegister runs only as a manager's elevated call; a guest registers through /api/register.
     if (!usedOrderKey && guards.fields.has(CONTACT_REGISTER_FIELD)) {
-      return refuse('Forbidden: contact registration is not allowed here', 403);
+      return deny('Forbidden: contact registration is not allowed here', 403);
     }
     // Spend the checkout mutation for this order before the call. The flags read above can be
     // stale by now (tryRefresh and the viewer lookups awaited since), so reserve() checks and
@@ -524,7 +554,7 @@ export async function POST(request: NextRequest) {
     // requests with the same last-order cookie only one gets the key.
     const spent = cookieElevated ? elevatedMutationFlag(single) : null;
     if (spent && lastOrder && !spentElevations.reserve(lastOrder.orderId, spent)) {
-      return refuse('This operation is not allowed', 403);
+      return deny('This operation is not allowed', 403);
     }
 
     if (isDev) {
@@ -555,11 +585,17 @@ export async function POST(request: NextRequest) {
         // refresh is possible and we just propagate the 401. The key routing
         // stands: it never depended on that token being fresh.
         if (response.status === 401 && cookieToken && sendBearer) {
-          const refreshed = await tryRefresh(request);
+          // A refresh that didn't complete answers 503 (retry), not the 401 a client reads as logged out.
+          const refreshed = await tryRefresh(request).catch(() => {
+            response = renewalUnavailable();
+            return null;
+          });
           if (refreshed) {
             refreshSetCookies = refreshed.setCookies;
             if (PRICE_GATE) canSeeLookup = getVerifiedViewer(refreshed.newAccessToken).then(canSeePrices);
-            response = await callUpstream(body, refreshed.newAccessToken, usedOrderKey);
+            // A checkout step is not resent with the new token: the limit check ran with the old one.
+            // The 401 goes back with the new cookies, and the client resends it through the check.
+            if (!isCheckoutMutation) response = await callUpstream(body, refreshed.newAccessToken, usedOrderKey);
           }
         }
         return { response, upstreamData: await response.json() };
@@ -610,22 +646,19 @@ export async function POST(request: NextRequest) {
     // Remember the order this browser just placed (guest or logged in): its checkout mutations
     // and the guest thank-you page are bound to it.
     const newOrderId = ORDER_EDITOR_API_KEY ? placedOrderId(single, data) : null;
+    // Held: a quote request above the limit, or an order whose cart grew after the check, or whose
+    // total couldn't be read back (set to REQUEST). Its checkout may then only keep it a request.
+    const held = newOrderId
+      ? await holdPlacedOrder(heldOrders, newOrderId, limitCheck, async () =>
+          recheckPlacedOrder(newOrderId, await limitViewer(), checkedCart, readOrderOwner, setOrderRequest),
+        )
+      : '';
     const lastOrderValue = newOrderId
-      ? signLastOrder(newOrderId)
+      ? signLastOrder(newOrderId, held)
       : spent && lastOrderCookie && !hasErrors
         ? signLastOrder(lastOrderCookie.orderId, lastOrderCookie.used + spent)
         : null;
     if (lastOrderValue) okRes.cookies.set(LAST_ORDER_COOKIE, lastOrderValue, cookieOptions(LAST_ORDER_MAX_AGE));
-    // Remember the company this browser just registered, and which of its addresses were created.
-    const newCompanyId = regStep?.kind === 'company' ? createdCompanyId(data) : null;
-    const regCookie = newCompanyId
-      ? signRegistration(newCompanyId)
-      : regStep?.kind === 'address' && registration && !hasErrors
-        ? signRegistration(regStep.companyId, registration.used + regStep.flag)
-        : contactStep && registration && registeredContact(data)
-          ? signRegistration(registration.companyId, registration.used + CONTACT_FLAG)
-          : null;
-    if (regCookie) okRes.cookies.set(REGISTRATION_COOKIE, regCookie, cookieOptions(REGISTRATION_MAX_AGE));
     applyPunchout(okRes);
     return okRes;
   } catch (error) {

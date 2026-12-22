@@ -14,6 +14,7 @@ import { useCart } from '@/context/CartContext';
 import { Cart } from '@propeller-commerce/propeller-sdk-v2';
 import { localizeHref } from '@/data/config';
 import { useAfterLogin } from '@/lib/useAfterLogin';
+import { hasLoginReturn, loginReturnTarget } from '@/lib/loginReturn';
 
 export default function LoginPage() {
   const { state } = useAuth();
@@ -37,8 +38,9 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (state.isLoading) return;
-    if (state.isAuthenticated && startedAuthenticated.current === false) {
-      router.replace(localizeHref('/account', language));
+    // Just logged in, or already signed in and sent here to come back somewhere: go there.
+    if (state.isAuthenticated && (startedAuthenticated.current === false || hasLoginReturn())) {
+      router.replace(localizeHref(loginReturnTarget(), language));
     }
   }, [state.isAuthenticated, state.isLoading, language, router]);
 
@@ -84,16 +86,19 @@ export default function LoginPage() {
                   onForgotPasswordClick={() => router.push(localizeHref('/forgot-password', language))}
                   onRegisterClick={() => router.push(localizeHref('/register', language))}
                   afterLogin={async (user, accessToken, refreshToken, expiresAt, anonymousCart) => {
+                    // Read once: while the cart merge runs, the effect above can already have
+                    // navigated to the target, and the URL then no longer carries ?redirect=.
+                    const target = loginReturnTarget();
                     const { effectiveLanguage, navigated } = await runAfterLogin(
                       user,
                       accessToken,
                       refreshToken,
                       expiresAt,
                       anonymousCart,
-                      '/account',
+                      target,
                     );
                     if (!navigated) {
-                      router.replace(localizeHref('/account', effectiveLanguage));
+                      router.replace(localizeHref(target, effectiveLanguage));
                     }
                   }}
                 />

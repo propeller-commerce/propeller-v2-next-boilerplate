@@ -5,7 +5,7 @@ import HeaderServer from '@/components/layout/HeaderServer';
 import Footer from '@/components/layout/Footer';
 import { getArticles } from '@/lib/cms';
 import { getTranslations } from '@/lib/i18n/server';
-import { resolveRequestLanguage } from '@/lib/server';
+import { requireClosedShopViewer, resolveRequestLanguage } from '@/lib/server';
 import type { CmsArticle } from '@/lib/cms/types';
 
 function formatDate(dateString: string | null) {
@@ -92,7 +92,13 @@ function ArticleCard({ article, readMoreLabel }: { article: CmsArticle; readMore
   );
 }
 
-export default async function BlogPage() {
+export default async function BlogPage({
+  searchParams,
+}: {
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}) {
+  // Closed shop: no CMS content for a visitor the API does not know.
+  await requireClosedShopViewer('/blog', searchParams);
   // One resolver for the whole app: URL prefix, then cookie, then default.
   // Reading the cookie alone made a prefixed URL lose to a stale value.
   const [locale, { isEnabled: preview }] = await Promise.all([

@@ -16,8 +16,9 @@ import { isOnAccountMethod, activePspProvider, pspApiBase, pspStashKey } from '@
 import { useAuth } from '@/context/AuthContext';
 import { useCompany } from '@/context/CompanyContext';
 import { AddressType, Cart, CartAddressType, CartUpdateAddressInput, CartUpdateInput, Company, Contact, Customer, Gender, YesNo } from '@propeller-commerce/propeller-sdk-v2';
-import { useCheckout } from '@propeller-commerce/propeller-v2-react-ui';
+import { useCheckout, isCheckoutAllowed } from '@propeller-commerce/propeller-v2-react-ui';
 import { restoreManagerCart } from '@/utils/cartHelpers';
+import { inclVatCart } from '@/lib/auth/purchaseLimit';
 import { CartPaymethods } from '@propeller-commerce/propeller-v2-react-ui';
 import { AddressSelector } from '@propeller-commerce/propeller-v2-react-ui';
 import { CartCarriers } from '@propeller-commerce/propeller-v2-react-ui';
@@ -157,6 +158,13 @@ function CheckoutPageInner() {
         if (!orderPlacedRef.current) {
           router.replace(localizeHref('/cart', language));
         }
+        return;
+      }
+
+      // An over-limit purchaser sends the cart for authorization from the cart page instead.
+      const companyId = getActiveCompany()?.companyId ?? undefined;
+      if (!isQuoteMode && !orderPlacedRef.current && !isCheckoutAllowed(authState.user, companyId, inclVatCart(cartToUse))) {
+        router.replace(localizeHref('/cart', language));
         return;
       }
 

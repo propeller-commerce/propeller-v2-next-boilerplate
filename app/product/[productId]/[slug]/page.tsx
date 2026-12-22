@@ -23,6 +23,8 @@
 
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
+import Link from 'next/link';
+import { config } from '@/data/config';
 import HeaderServer from '@/components/layout/HeaderServer';
 // NOTE: Breadcrumbs reads `configuration.urls.getCategoryUrl` (a function),
 // which is non-serializable across the RSC boundary. After Phase E the
@@ -147,9 +149,13 @@ export default async function ProductPage({
 
   const itemStockLabels = getTranslations(infra.language, 'ItemStock');
   const productGalleryLabels = getTranslations(infra.language, 'ProductGallery');
+  const productDetailLabels = getTranslations(infra.language, 'ProductDetail');
 
   const price = product.price as ProductPriceSDK;
   const title = getLanguageString(product.names, infra.language, '');
+  // Trimmed for display only: the brand listing matches the stored name exactly.
+  const manufacturer = product.manufacturer ?? '';
+  const brand = manufacturer.trim();
   const images: string[] = (product.media?.images?.items ?? [])
     .map((image: MediaImage) => image.imageVariants?.[0]?.url)
     .filter((url): url is string => !!url);
@@ -188,8 +194,21 @@ export default async function ProductPage({
             {/* Right column — server-rendered name/price/desc/stock, then the
                 interactive AddToCart+AddToFavorite card (client). */}
             <div className="flex flex-col">
-              <div className="mb-6">
-                <h1 className="text-2xl font-bold mb-4">{title}</h1>
+              <div className="propeller-product-info mb-6">
+                <h1 className={`text-2xl font-bold ${product.sku || brand ? 'mb-1' : 'mb-4'}`}>{title}</h1>
+                {product.sku ? (
+                  <div className={`propeller-product-info__sku text-sm font-mono text-muted-foreground ${brand ? 'mb-1' : 'mb-4'}`}>
+                    {productDetailLabels.sku || 'SKU'}: {product.sku}
+                  </div>
+                ) : null}
+                {brand ? (
+                  <div className="propeller-product-info__brand text-sm text-muted-foreground mb-4">
+                    {productDetailLabels.brand || 'Brand'}:{' '}
+                    <Link href={config.urls.getBrandUrl(manufacturer, infra.language)} className="text-primary hover:underline">
+                      {brand}
+                    </Link>
+                  </div>
+                ) : null}
                 {/* Price + bulk prices live in a client island so the Header's
                     VAT toggle flips them in-place without a navigation. The
                     server still renders the correct initial markup — the

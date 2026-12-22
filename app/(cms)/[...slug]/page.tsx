@@ -6,7 +6,7 @@ import DynamicBlockRenderer from '@/components/cms/DynamicBlockRenderer';
 import PreprTrack from '@/components/cms/PreprTrack';
 import { getPage, getAllPageSlugs } from '@/lib/cms';
 import { readForwardedPreprHeaders } from '@/lib/preprHeaders';
-import { resolveRequestLanguage } from '@/lib/server';
+import { requireClosedShopViewer, resolveRequestLanguage } from '@/lib/server';
 
 interface CmsPageProps {
   params: Promise<{ slug: string[] }>;
@@ -38,6 +38,8 @@ export async function generateStaticParams() {
 export default async function CmsPage({ params, searchParams }: CmsPageProps) {
   const { slug } = await params;
   const pageSlug = slug.join('/');
+  // Closed shop: no CMS content for a visitor the API does not know.
+  await requireClosedShopViewer(`/${pageSlug}`, searchParams);
 
   // One resolver for the whole app: URL prefix, then cookie, then default.
   // Reading the cookie alone made a prefixed URL lose to a stale value.

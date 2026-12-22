@@ -106,11 +106,13 @@ export default function PropellerHostBridge({
     // so a `selected_company` left in localStorage by a previous session breaks
     // every client-side grid fetch. Keep the selection only while a session is
     // known to exist and its profile is still loading.
-    if (!u) return state.isAuthenticated ? selId : undefined;
+    // Keyed on the hint (set after mount), not isAuthenticated (seeded at SSR): the first client
+    // render must match the server's, which never sees the localStorage selection.
+    if (!u) return state.userHint ? selId : undefined;
     const candidates = [...(u.companies?.items ?? []), ...(u.company ? [u.company] : [])];
     if (selId != null && candidates.some((c) => c?.companyId === selId)) return selId;
     return u.company?.companyId ?? undefined;
-  }, [selectedCompany?.companyId, state.user, state.isAuthenticated]);
+  }, [selectedCompany?.companyId, state.user, state.userHint]);
 
   // A `selected_company` from a previous session outlives logout whenever the
   // `userLoggedOut` event is missed (expiry, another tab, cleared cookies), and

@@ -52,7 +52,7 @@ export default function OrdersPage() {
           labels={labels}
           statusLabels={orderStatusLabels}
           rowsClickable={true}
-          searchFields={['term', 'createdAt', 'price']}
+          searchFields={['term', 'createdAt', 'price', 'sortInput']}
           columnConfig={ordersColumnConf}
           columns={columns}
           enableSearch={true}

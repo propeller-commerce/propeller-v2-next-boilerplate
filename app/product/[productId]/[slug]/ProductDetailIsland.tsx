@@ -46,6 +46,7 @@ import { Breadcrumbs } from '@propeller-commerce/propeller-v2-react-ui';
 import { ProductTabs } from '@propeller-commerce/propeller-v2-react-ui';
 import { ProductSlider } from '@propeller-commerce/propeller-v2-react-ui';
 import { ProductBundles } from '@propeller-commerce/propeller-v2-react-ui';
+import { RecentlyViewed, recordRecentlyViewed } from '@propeller-commerce/propeller-v2-react-ui';
 import { AddToFavorite } from '@propeller-commerce/propeller-v2-react-ui';
 // Main entry, NOT `/pure`: this file is a Client Component, and the `/pure`
 // build ships the unwrapped components that read no context. Imported from
@@ -60,6 +61,7 @@ import { useAuth } from '@/context/AuthContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { usePrice } from '@/context/PriceContext';
 import { config, localizeHref } from '@/data/config';
+import { loginHref } from '@/lib/loginReturn';
 import { trackPreprEvent } from '@/lib/preprEvent';
 
 export interface ProductDetailIslandProps {
@@ -145,7 +147,7 @@ export default function AddToCartIsland({ product, productId }: ProductDetailIsl
       <Card className="p-6 bg-muted/30 border-none shadow-none mb-8">
         <LoginToOrderButton
           labels={addToCartLabels}
-          onLoginClick={() => router.push(localizeHref('/login', language))}
+          onLoginClick={() => router.push(loginHref(language))}
         />
       </Card>
     );
@@ -162,7 +164,7 @@ export default function AddToCartIsland({ product, productId }: ProductDetailIsl
         <RequestPriceButton
           labels={priceRequestLabels}
           isAuthenticated={!!authState.user}
-          onLoginClick={() => router.push(localizeHref('/login', language))}
+          onLoginClick={() => router.push(loginHref(language))}
           added={priceRequest.ready && priceRequest.has(product.sku || '')}
           onRequestPrice={() => {
             priceRequest.add({
@@ -380,6 +382,11 @@ export function ProductBelowFoldIsland({ product, productId }: ProductDetailIsla
   const addToCartLabels = useTranslations('AddToCart');
   const itemStockLabels = useTranslations('ItemStock');
   const productPriceLabels = useTranslations('ProductPrice');
+  const recentlyViewedLabels = useTranslations('RecentlyViewed');
+
+  useEffect(() => {
+    recordRecentlyViewed('product', productId);
+  }, [productId]);
 
   return (
     <>
@@ -424,6 +431,29 @@ export function ProductBelowFoldIsland({ product, productId }: ProductDetailIsla
         />
         </div>
       ))}
+      <div onMouseOver={prefetchOnHover}>
+        <RecentlyViewed
+          productId={productId}
+          taxZone="NL"
+          showAvailability={false}
+          showStock={true}
+          cartId={cart?.cartId}
+          createCart={true}
+          onCartCreated={(newCart) => saveCart(newCart)}
+          afterAddToCart={(updatedCart) => saveCart(updatedCart)}
+          showModal={true}
+          onProceedToCheckout={() => router.push(localizeHref('/checkout', language))}
+          onRequestQuoteClick={() => router.push(localizeHref('/checkout?mode=quote', language))}
+          onProductClick={(p) => router.push(config.urls.getProductUrl(p, language))}
+          onClusterClick={(c) => router.push(config.urls.getClusterUrl(c, language))}
+          labels={recentlyViewedLabels}
+          productCardLabels={productCardLabels}
+          clusterCardLabels={clusterCardLabels}
+          addToCartLabels={addToCartLabels}
+          stockLabels={itemStockLabels}
+          priceLabels={productPriceLabels}
+        />
+      </div>
     </>
   );
 }

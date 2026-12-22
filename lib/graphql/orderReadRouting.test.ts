@@ -7,9 +7,10 @@ import { createViewerLookup, type VerifiedViewer } from '../auth/viewer.ts';
 import { forVisitor } from '../catalog/hidePrices.ts';
 import { readSingleField } from './orderEditorRouting.ts';
 import { inspectDocument } from './priceGate.ts';
-import { documentHash } from './registrationRouting.ts';
+import { documentHash } from './documentHash.ts';
 import {
   ORDER_READ_DOCUMENT_HASHES,
+  PREVIOUS_ORDER_READ_DOCUMENT_HASHES,
   isOrderRead,
   isOwnOrder,
   mayReadOrder,
@@ -75,10 +76,10 @@ const search = (input: Record<string, unknown>) => ({
 });
 
 test('the order-read hashes match the installed SDK documents (update them after an SDK upgrade)', () => {
-  assert.equal(documentHash(parse(ORDER)), ORDER_READ_DOCUMENT_HASHES.order);
-  assert.equal(documentHash(parse(ORDERS)), ORDER_READ_DOCUMENT_HASHES.orders);
-  assert.equal(documentHash(parse(ORDER_PDF)), ORDER_READ_DOCUMENT_HASHES.orderGetPDF);
-  assert.equal(documentHash(parse(QUOTE_PDF)), ORDER_READ_DOCUMENT_HASHES.quoteGetPDF);
+  for (const [name, query] of Object.entries({ order: ORDER, orders: ORDERS, orderGetPDF: ORDER_PDF, quoteGetPDF: QUOTE_PDF })) {
+    const accepted = [ORDER_READ_DOCUMENT_HASHES[name], PREVIOUS_ORDER_READ_DOCUMENT_HASHES[name]];
+    assert.ok(accepted.includes(documentHash(parse(query))), name);
+  }
 });
 
 test('order reads are recognised anywhere in a query; no other SDK query is one', async () => {

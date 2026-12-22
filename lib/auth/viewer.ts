@@ -21,6 +21,8 @@ export type VerifiedViewer =
       companyIds: number[];
       /** Companies where the contact is an AUTHORIZATION_MANAGER. */
       managerCompanyIds: number[];
+      /** Per company where the contact is a PURCHASER: the authorization limit (0 when unset). Absent when none. */
+      purchaserLimits?: { companyId: number; limit: number }[];
     }
   | {
       type: 'Customer';
@@ -36,7 +38,7 @@ export const VIEWER_QUERY = `query verifiedViewer {
       contactId
       company { companyId }
       companies(input: { page: 1, offset: 100 }) { items { companyId } }
-      purchaseAuthorizationConfigs(input: { page: 1, offset: 100 }) { items { purchaseRole company { companyId } } }
+      purchaseAuthorizationConfigs(input: { page: 1, offset: 100 }) { items { purchaseRole authorizationLimit company { companyId } } }
     }
     ... on Customer { customerId }
   }
@@ -66,11 +68,21 @@ export function toVerifiedViewer(viewer: unknown): VerifiedViewer | null {
       .filter((pac) => pac?.purchaseRole === 'AUTHORIZATION_MANAGER')
       .map((pac) => companyIdOf(pac?.company))
       .filter(isId);
-    return { type: 'Contact', userId: v.contactId, companyId, companyIds, managerCompanyIds };
+    const purchaserLimits = items(v.purchaseAuthorizationConfigs)
+      .filter((pac) => pac?.purchaseRole === 'PURCHASER' && companyIdOf(pac?.company) !== null)
+      .map((pac) => {
+        const limit = Number(pac?.authorizationLimit);
+        return { companyId: companyIdOf(pac?.company) as number, limit: Number.isFinite(limit) ? limit : 0 };
+      });
+    const viewer = { type: 'Contact' as const, userId: v.contactId, companyId, companyIds, managerCompanyIds };
+    return purchaserLimits.length ? { ...viewer, purchaserLimits } : viewer;
   }
   if (v.__typename === 'Customer' && isId(v.customerId)) return { type: 'Customer', userId: v.customerId };
   return null;
 }
+
+// A lookup that got no answer (network, upstream 5xx), as opposed to "not a user".
+const FAILED = Symbol('viewer lookup failed');
 
 export interface ViewerLookupOptions {
   ttlMs?: number;
@@ -88,14 +100,14 @@ export function createViewerLookup(
 ) {
   const cache = new Map<string, { at: number; viewer: VerifiedViewer | null }>();
   // A page fires several queries at once: they share one lookup per token.
-  const inFlight = new Map<string, Promise<VerifiedViewer | null>>();
+  const inFlight = new Map<string, Promise<VerifiedViewer | null | typeof FAILED>>();
 
-  const lookup = async (key: string, token: string): Promise<VerifiedViewer | null> => {
+  const lookup = async (key: string, token: string): Promise<VerifiedViewer | null | typeof FAILED> => {
     let viewer: VerifiedViewer | null;
     try {
       viewer = toVerifiedViewer(await fetchViewer(token));
     } catch {
-      return null;
+      return FAILED;
     }
     cache.delete(key);
     cache.set(key, { at: now(), viewer });
@@ -104,7 +116,11 @@ export function createViewerLookup(
     return viewer;
   };
 
-  const verifiedViewer = async (raw: string | null | undefined): Promise<VerifiedViewer | null> => {
+  /** `orThrow`: a failed lookup throws instead of answering anonymous, for a caller that must tell the two apart. */
+  const verifiedViewer = async (
+    raw: string | null | undefined,
+    { orThrow = false }: { orThrow?: boolean } = {},
+  ): Promise<VerifiedViewer | null> => {
     // A blank token (`access_token=%09`) is no token: no lookup.
     const token = raw?.trim();
     if (!token) return null;
@@ -116,14 +132,40 @@ export function createViewerLookup(
       pending = lookup(key, token).finally(() => inFlight.delete(key));
       inFlight.set(key, pending);
     }
-    return pending;
+    const viewer = await pending;
+    if (viewer !== FAILED) return viewer;
+    if (orThrow) throw new Error('viewer lookup failed');
+    return null;
   };
   verifiedViewer.size = () => cache.size;
   return verifiedViewer;
 }
 
-/** VIEWER_QUERY upstream with the storefront key and `token` as Bearer. */
-async function fetchViewerUpstream(token: string): Promise<unknown> {
+/**
+ * Whether VIEWER_QUERY errors may hide the viewer's purchase limits: any error but one under its
+ * `companies` list. The limit check needs the viewer, its default company (the fallback for a cart or
+ * order without one) and its purchaseAuthorizationConfigs complete; only fetchLimitViewer applies it.
+ */
+export function viewerErrorsHideLimits(errors: unknown[]): boolean {
+  return errors.some((e) => {
+    const path = (e as { path?: unknown } | null)?.path;
+    return !(Array.isArray(path) && path[0] === 'viewer' && path[1] === 'companies');
+  });
+}
+
+/** Errors that all say UNAUTHENTICATED: upstream doesn't know the token, like a 401. */
+const allUnauthenticated = (errors: unknown[]): boolean =>
+  errors.length > 0 && errors.every((e) => (e as { extensions?: { code?: unknown } } | null)?.extensions?.code === 'UNAUTHENTICATED');
+
+/**
+ * VIEWER_QUERY upstream with the storefront key and `token` as Bearer: the raw `viewer`, or null for a
+ * token upstream doesn't accept (401, or only UNAUTHENTICATED errors and no viewer). A viewer that came
+ * back stands despite errors on its sub-fields (who it is is known; a list just comes back short), so
+ * a hiccup on one field doesn't make a signed-in user anonymous. `strict` (the purchase-limit check
+ * only) throws on an error that may hide the limits (viewerErrorsHideLimits). Throws on any other
+ * failure: the 401 for the API key, another non-2xx, an unreadable answer, errors and no viewer.
+ */
+async function fetchViewerUpstream(token: string, strict = false): Promise<unknown> {
   const res = await fetch(process.env.BOILERPLATE_GRAPHQL_ENDPOINT || '', {
     method: 'POST',
     headers: {
@@ -134,14 +176,21 @@ async function fetchViewerUpstream(token: string): Promise<unknown> {
     body: JSON.stringify({ query: VIEWER_QUERY }),
     signal: AbortSignal.timeout(10_000),
   });
-  // Upstream rejects a token it can't verify with 401: a definite "not a user", worth caching.
-  if (res.status === 401) return null;
+  // Upstream rejects a token it can't verify with 401: a definite "not a user", worth caching. Not the
+  // 401 for the API key ("Invalid API key in request"): every lookup fails then, so it throws, uncached.
+  if (res.status === 401 && !/invalid api key/i.test(await res.text().catch(() => ''))) return null;
   if (!res.ok) throw new Error(`viewer lookup ${res.status}`);
   const json = (await res.json()) as { data?: { viewer?: unknown } | null; errors?: unknown[] };
-  // A partial error on a sub-field still identifies the viewer (its lists just come back empty).
-  if (json.data?.viewer) return json.data.viewer;
-  if (json.errors?.length) throw new Error('viewer lookup errors');
-  return null;
+  const errors = Array.isArray(json.errors) ? json.errors : [];
+  const viewer = json.data?.viewer ?? null;
+  if (!viewer) {
+    // No viewer and UNAUTHENTICATED only: as the 401 above (a stale or forged token), not a user.
+    if (allUnauthenticated(errors)) return null;
+    if (errors.length) throw new Error('viewer lookup errors');
+    return null;
+  }
+  if (strict && viewerErrorsHideLimits(errors)) throw new Error('viewer lookup errors');
+  return viewer;
 }
 
 /**
@@ -152,3 +201,38 @@ async function fetchViewerUpstream(token: string): Promise<unknown> {
  *   if (viewer?.userId === order.userId) …
  */
 export const getVerifiedViewer = createViewerLookup(fetchViewerUpstream);
+
+/**
+ * Like getVerifiedViewer, but always asks upstream, and a failed lookup throws instead of answering
+ * null: for a caller that must tell "not a user" (null) from "no answer" (an attachment download
+ * answering 503, not 403). Null without a token or for one upstream doesn't accept.
+ */
+export async function fetchViewerFresh(raw: string | null | undefined): Promise<VerifiedViewer | null> {
+  const token = raw?.trim();
+  if (!token) return null;
+  return toVerifiedViewer(await fetchViewerUpstream(token));
+}
+
+/**
+ * Like getVerifiedViewer, but always asks upstream: for a privilege check that must not lag a role
+ * change by the cache's minutes (an authorization manager just demoted). Any failure is null.
+ */
+export async function fetchVerifiedViewer(raw: string | null | undefined): Promise<VerifiedViewer | null> {
+  try {
+    return await fetchViewerFresh(raw);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The verified viewer for the purchase-limit check: always asked upstream, and a failed lookup throws
+ * instead of answering null, an error that may hide the limits included (only one under the
+ * `companies` list is tolerated), so the check refuses rather than treating the viewer as someone
+ * without a limit. Null without a token or for one upstream doesn't accept.
+ */
+export async function fetchLimitViewer(raw: string | null | undefined): Promise<VerifiedViewer | null> {
+  const token = raw?.trim();
+  if (!token) return null;
+  return toVerifiedViewer(await fetchViewerUpstream(token, true));
+}

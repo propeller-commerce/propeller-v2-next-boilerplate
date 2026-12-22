@@ -1,4 +1,5 @@
 import { marked } from 'marked';
+import { config } from '@/data/config';
 import { sanitizeRichText } from '../sanitize';
 import type { CmsProvider } from '../core';
 import type {
@@ -172,7 +173,7 @@ function normalizePage(strapiUrl: string, raw: any): CmsPage {
 }
 
 function normalizeGlobal(strapiUrl: string, raw: any): CmsGlobal {
-  const langString = raw.availableLanguages || 'EN,NL';
+  const langString = raw.availableLanguages || config.languages.join(',');
   return {
     siteName: raw.siteName || '',
     siteDescription: raw.siteDescription || '',
@@ -184,7 +185,7 @@ function normalizeGlobal(strapiUrl: string, raw: any): CmsGlobal {
     topBarPhone: raw.topBarPhone || null,
     topBarAnnouncement: raw.topBarAnnouncement || null,
     topBarAnnouncementEnabled: raw.topBarAnnouncementEnabled ?? false,
-    showVatToggle: raw.showVatToggle ?? true,
+    showVatToggle: raw.showVatToggle ?? config.includeVAT,
     showLanguageSwitcher: raw.showLanguageSwitcher ?? true,
     availableLanguages: langString.split(',').map((l: string) => l.trim()).filter(Boolean),
     showSearch: raw.showSearch ?? true,

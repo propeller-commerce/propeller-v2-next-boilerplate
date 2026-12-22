@@ -14,6 +14,8 @@ import type { PoolOptions } from 'mysql2/promise';
  *   TRACKING_DB_SOCKET  a unix socket, for a database on the same Linux host
  *   TRACKING_DB_HOST    host / port over TCP
  *
+ * None of them set: the CMS's MySQL database, when Strapi runs on one (`cmsDatabase`).
+ *
  * Reading credentials here is safe despite this file having no `server-only`
  * guard: none of these vars is `NEXT_PUBLIC_`-prefixed, so Next never inlines
  * them into a client bundle — they simply read as `undefined` in the browser.
@@ -71,10 +73,14 @@ export function poolOptions(): PoolOptions | null {
   const url = env('TRACKING_DB_URL');
   if (url) return { uri: url, ...common };
 
-  const database = env('TRACKING_DB_NAME');
   const socketPath = env('TRACKING_DB_SOCKET');
   const host = env('TRACKING_DB_HOST');
-  if (!database || (!host && !socketPath)) return null;
+  const database = env('TRACKING_DB_NAME');
+  // TRACKING_DB_* is all-or-nothing: any connection var set means this set, and an
+  // incomplete one is a mistake to surface, not a cue to write into the CMS database.
+  const own = [host, socketPath, database, env('TRACKING_DB_PORT'), env('TRACKING_DB_USER'), process.env.TRACKING_DB_PASSWORD];
+  if (!own.some((v) => v !== undefined && v !== '')) return cmsDatabase(common);
+  if ((!host && !socketPath) || !database) return null;
 
   return {
     ...common,
@@ -85,6 +91,41 @@ export function poolOptions(): PoolOptions | null {
     // Raw, not trimmed: whitespace can be part of a password.
     password: process.env.TRACKING_DB_PASSWORD ?? '',
     database,
+  };
+}
+
+/**
+ * No TRACKING_DB_* connection: share the CMS database when Strapi runs on MySQL
+ * (`DATABASE_CLIENT=mysql`), reading Strapi's own variables and defaults
+ * (cms/config/database.ts), so one MySQL server needs one set of credentials.
+ * The storefront has to see the same DATABASE_* values as cms/.env. The tracking
+ * SQL is MySQL dialect, so Strapi on sqlite (its default) or postgres leaves
+ * tracking unconfigured rather than misrouted.
+ */
+function cmsDatabase(common: PoolOptions): PoolOptions | null {
+  if (env('DATABASE_CLIENT') !== 'mysql') return null;
+  // Strapi's TLS material, as cms/config/database.ts passes it; TRACKING_DB_SSL still wins.
+  const ssl =
+    env('DATABASE_SSL') === 'true'
+      ? Object.fromEntries(
+          Object.entries({
+            key: env('DATABASE_SSL_KEY'),
+            cert: env('DATABASE_SSL_CERT'),
+            ca: env('DATABASE_SSL_CA'),
+            cipher: env('DATABASE_SSL_CIPHER'),
+            rejectUnauthorized: env('DATABASE_SSL_REJECT_UNAUTHORIZED') !== 'false',
+          }).filter(([, v]) => v !== undefined)
+        )
+      : undefined;
+  return {
+    ...common,
+    ssl: common.ssl ?? ssl,
+    host: env('DATABASE_HOST') || 'localhost',
+    port: Number(env('DATABASE_PORT') || 3306),
+    user: env('DATABASE_USERNAME') || 'strapi',
+    // Raw, like Strapi reads it.
+    password: process.env.DATABASE_PASSWORD ?? 'strapi',
+    database: env('DATABASE_NAME') || 'strapi',
   };
 }
 
@@ -110,7 +151,8 @@ export type TrackingStatus =
 export const STATUS_HINTS: Record<Exclude<TrackingStatus, 'ok'>, string> = {
   not_configured:
     'No analytics database is configured. Set TRACKING_DB_URL (or TRACKING_DB_HOST and ' +
-    'TRACKING_DB_NAME) in your environment — see .env.local.example.',
+    'TRACKING_DB_NAME), or share a MySQL Strapi database with DATABASE_CLIENT=mysql and ' +
+    'its DATABASE_* values, in your environment — see .env.local.example.',
   unreachable:
     'The analytics database is not reachable. Check that the server is running and that ' +
     'the host, port or socket path is correct.',
@@ -120,9 +162,11 @@ export const STATUS_HINTS: Record<Exclude<TrackingStatus, 'ok'>, string> = {
     '`npm run tracking:init -- --print-sql` and hand the file to your DBA.',
   access_denied:
     'The database refused these credentials. Check TRACKING_DB_USER / TRACKING_DB_PASSWORD ' +
-    'and that the account may read this database.',
+    "(DATABASE_USERNAME / DATABASE_PASSWORD when sharing Strapi's database) and that the " +
+    'account may read this database.',
   tls: 'The TLS handshake failed. Managed databases require TRACKING_DB_SSL=true; a private ' +
-    'certificate authority may need TRACKING_DB_SSL=skip-verify.',
+    "certificate authority may need TRACKING_DB_SSL=skip-verify. Sharing Strapi's database, " +
+    'the DATABASE_SSL_* values apply unless TRACKING_DB_SSL is set.',
 };
 
 /** Driver codes, grouped by the fix rather than by the layer that produced them. */

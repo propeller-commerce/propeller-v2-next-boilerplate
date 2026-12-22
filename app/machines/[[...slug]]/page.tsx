@@ -20,6 +20,7 @@ import { MachineGrid, type MachineListingState } from '@propeller-commerce/prope
 import Header from '@/components/layout/Header';
 import Footer from '@/components/layout/Footer';
 import { config, localizeHref } from '@/data/config';
+import { loginHref } from '@/lib/loginReturn';
 import { useAuth } from '@/context/AuthContext';
 import { useCompany } from '@/context/CompanyContext';
 import { useLanguage } from '@/context/LanguageContext';
@@ -63,7 +64,7 @@ export default function MachinesPage() {
   // to login. Mirrors app/account/layout.tsx.
   useEffect(() => {
     if (!authState.isLoading && !authState.isAuthenticated) {
-      router.push(localizeHref('/login', language));
+      router.replace(loginHref(language));
     }
   }, [authState.isLoading, authState.isAuthenticated, router, language]);
 

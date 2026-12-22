@@ -114,9 +114,10 @@ export interface Migration {
  * a clear complaint.
  */
 export function quoteIdent(name: string): string {
-  if (!/^[A-Za-z0-9_$]+$/.test(name)) {
+  // `-` is safe inside backticks (`my-shop`); the backtick itself never is.
+  if (!/^[A-Za-z0-9_$-]+$/.test(name)) {
     throw new Error(
-      `Unusable database name ${JSON.stringify(name)}: letters, digits, _ and $ only.`
+      `Unusable database name ${JSON.stringify(name)}: letters, digits, _, - and $ only.`
     );
   }
   return `\`${name}\``;

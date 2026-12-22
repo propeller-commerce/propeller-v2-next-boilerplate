@@ -9,7 +9,8 @@ import { useCompany } from '@/context/CompanyContext';
 import { useCart } from '@/context/CartContext';
 import { useLanguage } from '@/context/LanguageContext';
 import { useBaseCategoryId } from '@/context/BaseCategoryContext';
-import { localizeHref, config } from '@/data/config';
+import { config } from '@/data/config';
+import { loginHref } from '@/lib/loginReturn';
 import { useTranslations } from '@/lib/i18n/client';
 import { parseQuickOrderXlsx } from '@/lib/parseQuickOrderXlsx';
 import { track, cartItems } from '@/lib/tracking';
@@ -41,7 +42,7 @@ export default function QuickOrderPage() {
   const authed = !state.isLoading && state.isAuthenticated;
   useEffect(() => {
     if (!state.isLoading && !state.isAuthenticated) {
-      window.location.replace(localizeHref('/login', language));
+      window.location.replace(loginHref(language));
     }
   }, [state.isLoading, state.isAuthenticated, language]);
 

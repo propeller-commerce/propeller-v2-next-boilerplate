@@ -122,13 +122,6 @@ function CheckoutPageInner() {
   }, [checkoutCartId, isQuoteMode]);
   const sameAsInvoiceRef = useRef(false);
   const orderPlacedRef = useRef(false);
-  // Idempotency guard for the PSP retry path: processCart converts the cart to
-  // an order server-side, and a payment-start failure keeps the cart for retry.
-  // Without this, a second Place Order click re-runs processCart on the SAME
-  // cart and (if the backend isn't idempotent) strands another UNFINISHED
-  // order. We remember the orderId processCart already produced for this cart
-  // and, on retry, skip straight to starting payment for that same order.
-  const placedOrderRef = useRef<{ cartId: string; orderId: number } | null>(null);
   // One-shot guard for the step-3 auto-advance: we only auto-skip step 3 the
   // FIRST time we enter it for a given cart. Otherwise clicking Back from step 4
   // (or expanding the step-3 header) would immediately push the user right back
@@ -336,6 +329,14 @@ function CheckoutPageInner() {
     return storedDay.getTime() < startOfToday.getTime() ? computeFirstDeliveryDate() : stored;
   };
 
+  // Nothing to choose in step 3: the auto-advance below (or Continue) saves the only payment
+  // method and carrier together, so the preselections don't save them one by one as well.
+  const nothingToChoose = (cart: Cart | null): boolean =>
+    !isQuoteMode &&
+    cart?.payMethods?.length === 1 &&
+    !!cart.payMethods[0]?.code &&
+    (cart.carriers?.length ?? 0) <= 1;
+
   // Auto-advance step 3 → 4 when the cart offers only ONE payment method and at
   // most ONE carrier. Preselects payment + carrier (if any) + the first
   // available delivery date, persists via `updateCartShipping`, then jumps to
@@ -344,17 +345,12 @@ function CheckoutPageInner() {
   // quote mode) we fall through to the normal step-3 UI.
   useEffect(() => {
     if (state.currentStep !== 3) return;
-    if (isQuoteMode) return;
     const cart = state.cart;
     if (!cart?.cartId) return;
     if (autoAdvancedCartIdRef.current === cart.cartId) return;
-    const payMethods = cart.payMethods ?? [];
-    const carriers = cart.carriers ?? [];
-    if (payMethods.length !== 1) return;
-    if (carriers.length > 1) return;
-    const onlyPayment = payMethods[0]?.code;
-    const onlyCarrier = carriers[0]?.name;
-    if (!onlyPayment) return;
+    if (!nothingToChoose(cart)) return;
+    const onlyPayment = cart.payMethods![0].code;
+    const onlyCarrier = cart.carriers?.[0]?.name;
     // Use the cart's stored requestDate when present and still in the future,
     // else the first available; matches what the `DeliveryDate` component
     // would render as preselected.
@@ -403,7 +399,7 @@ function CheckoutPageInner() {
   const handlePaymethodSelect = async (code: string) => {
     setState(prev => ({ ...prev, selectedPayment: code }));
     const cart = state.cart;
-    if (!cart?.cartId || cart.paymentData?.method === code) return;
+    if (!cart?.cartId || cart.paymentData?.method === code || nothingToChoose(cart)) return;
     try {
       const updatedCart = await updateCartShipping(cart.cartId, { paymentData: { method: code } });
       saveCart(updatedCart);
@@ -430,7 +426,7 @@ function CheckoutPageInner() {
   const handleCarrierSelect = async (name: string) => {
     setState(prev => ({ ...prev, selectedCarrier: name }));
     const cart = state.cart;
-    if (!cart?.cartId || cart.postageData?.carrier === name) return;
+    if (!cart?.cartId || cart.postageData?.carrier === name || nothingToChoose(cart)) return;
     try {
       const updatedCart = await updateCartShipping(cart.cartId, {
         postageData: {
@@ -508,34 +504,21 @@ function CheckoutPageInner() {
 
     const cartId = state.cart!.cartId;
 
-    // Retry after a payment-start failure: this cart was already converted to
-    // an order by a prior processCart. Reuse that orderId and re-run only the
-    // PSP hand-off instead of processing the cart again (which would strand a
-    // duplicate UNFINISHED order on a non-idempotent backend).
-    const alreadyPlaced =
-      goesThroughPsp && placedOrderRef.current?.cartId === cartId
-        ? placedOrderRef.current.orderId
-        : null;
-
-    const result = alreadyPlaced
-      ? ({ ok: true, data: { orderId: alreadyPlaced } } as const)
-      : await placeOrder({
-          cartId,
-          orderStatus,
-          reference,
-          notes,
-          isQuoteMode,
-          // A PSP order is finalized later by the payment webhook (on paid): don't
-          // send the confirmation email / clear the cart at placement.
-          ...(goesThroughPsp ? { finalizeOrder: false } : {}),
-        });
+    // A retry after a payment that didn't start or finish places a new order: the first one
+    // keeps the address, payment method and reference it was placed with.
+    const result = await placeOrder({
+      cartId,
+      orderStatus,
+      reference,
+      notes,
+      isQuoteMode,
+      // A PSP order is finalized later by the payment webhook (on paid): don't
+      // send the confirmation email / clear the cart at placement.
+      ...(goesThroughPsp ? { finalizeOrder: false } : {}),
+    });
 
     if (result.ok) {
       const orderId = result.data.orderId;
-      // Remember the order this cart produced so a payment-start retry reuses
-      // it. Only PSP orders keep the cart around to retry against.
-      if (goesThroughPsp) placedOrderRef.current = { cartId, orderId };
-
       // PSP step: hand the shopper off to the PSP's hosted checkout. The cart is
       // only cleared after we have a checkout URL — if payment-start fails we
       // keep the cart so they can retry.
